@@ -1,0 +1,12 @@
+__pycache__
+*.png
+*.jpg
+*.mp4
+*.zip
+.venv
+weights
+calibration
+robot
+timestamps.txt
+fold_angles.txt
+markers.txt
