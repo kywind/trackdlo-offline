@@ -159,8 +159,10 @@ def extract_connected_skeleton (visualize_process, mask, img_scale=10, seg_lengt
 
     # smooth image
     im = Image.fromarray(mask)
-    smoothed_im = im.filter(ImageFilter.ModeFilter(size=15))
-    mask = np.array(smoothed_im)
+    # smoothed_im = im.filter(ImageFilter.ModeFilter(size=15))
+    # mask = np.array(smoothed_im)
+    mask = np.array(im)
+    # cv2.imshow('smoothed mask', mask)
 
     # resize if necessary for better skeletonization performance
     mask = cv2.resize(mask, (int(mask.shape[1]/img_scale), int(mask.shape[0]/img_scale)))

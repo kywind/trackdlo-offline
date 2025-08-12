@@ -596,9 +596,7 @@ class Tracker:
     def tracking_step(self,
                       X_orig: np.ndarray,
                       visible_nodes: List[int],
-                      visible_nodes_ext: List[int],
-                      img_rows: int,
-                      img_cols: int) -> None:
+                      visible_nodes_ext: List[int]) -> None:
         """
         Port of C++ tracking_step.  Publishes nothing - it merely updates
         `self.Y`, `self.guide_nodes`, `self.correspondence_priors`, `sigma2`.

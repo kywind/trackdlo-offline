@@ -130,7 +130,7 @@ class SegmentationModel:
         # cv2.destroyAllWindows()
         return masks, objects, input_boxes
 
-    def segment_video(self, masks, objects, input_boxes, save_dir_video, rgb_paths):
+    def segment_video(self, masks, objects, input_boxes, save_dir_video, rgb_paths, save_dir_mask, save_dir_mask_vis):
         ann_frame_idx = 0
 
         with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
@@ -185,9 +185,7 @@ class SegmentationModel:
             ID_TO_OBJECTS = {i: obj for i, obj in enumerate(objects, start=1)}
 
             # dir to save intermediate results
-            save_dir_mask = Path("mask")
             os.makedirs(save_dir_mask, exist_ok=True)
-            save_dir_mask_vis = Path("mask_vis")
             os.makedirs(save_dir_mask_vis, exist_ok=True)
 
             for idx, (frame_idx, segments) in enumerate(video_segments.items()):
@@ -203,7 +201,7 @@ class SegmentationModel:
                 masks = np.concatenate(masks, axis=0)
 
                 if masks.shape[0] > 1:
-                    assert multi_objs
+                    print(f"Multiple masks detected in frame {frame_idx}: {masks.shape[0]}")
                     masks_save = np.logical_or.reduce(masks, axis=0, keepdims=True)
                 else:
                     masks_save = masks

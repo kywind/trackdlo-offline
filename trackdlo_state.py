@@ -22,6 +22,7 @@ class TrackerState:
 
         self.init_nodes: np.ndarray = np.empty((0, 3), dtype=float)       # (N, 3) world
         self.proj_matrix: np.ndarray = np.empty((3, 3), dtype=float)      # 3 × 3
+        self.w2c: np.ndarray = np.empty((4, 4), dtype=float)
         # self.occlusion_mask: Optional[np.ndarray] = None   # colour mask
 
         self.tracker: Tracker

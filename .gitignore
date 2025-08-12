@@ -3,6 +3,8 @@ __pycache__
 *.jpg
 *.mp4
 *.zip
+*.ply
+*.pkl
 .venv
 weights
 calibration
@@ -11,3 +13,6 @@ timestamps.txt
 fold_angles.txt
 markers.txt
 third-party
+data
+unused
+result*

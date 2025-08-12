@@ -165,7 +165,7 @@ if __name__ == "__main__":
     markers_list = []
     prev_ang = None
     for i in range(2414):
-        args.image = 'frames2/frame_{:06d}.jpg'.format(i)
+        args.image = 'data/frames_v2/frame_{:06d}.jpg'.format(i)
         ang, markers = compute_fold_angle(args.image, debug=args.debug)
         print(f"Image {i}, fold angle: {ang:.2f}°")
         if ang != np.nan:
@@ -184,7 +184,7 @@ if __name__ == "__main__":
     
     ang_list = np.array(ang_list)
     markers_list = np.array(markers_list)
-    np.savetxt("fold_angles.txt", ang_list, fmt="%.2f", header="Fold angles (degrees)")
-    np.savetxt("markers.txt", markers_list, fmt="%s", header="Markers (x y pairs)")
-    print("Fold angles and markers saved to 'fold_angles.txt' and 'markers.txt'.")
+    np.savetxt("result/fold_angles.txt", ang_list, fmt="%.2f", header="Fold angles (degrees)")
+    np.savetxt("result/markers.txt", markers_list, fmt="%s", header="Markers (x y pairs)")
+    print("Fold angles and markers saved to 'result/fold_angles.txt' and 'result/markers.txt'.")
     cv2.destroyAllWindows()
