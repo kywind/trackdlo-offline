@@ -7,6 +7,9 @@ import os
 import time
 import math
 
+from run import make_video
+
+
 def load_camera(episode_data_dir):
     intr = np.load(episode_data_dir / 'calibration' / 'intrinsics.npy').astype(np.float32)
     rvec = np.load(episode_data_dir / 'calibration' / 'rvecs.npy')
@@ -77,10 +80,12 @@ cam_to_base = np.array([
 base_to_cam = np.linalg.inv(cam_to_base)  # base2cam
 
 
-base_path = Path('/home/zhangkaifeng/projects/trackdlo-offline/20250801_cable_sysid_v2_processed/episode_0001')
+base_path = Path('/home/zhangkaifeng/projects/trackdlo-offline/data/20250801_cable_sysid_v2_processed/episode_0001')
+save_base_path = Path('/home/zhangkaifeng/projects/trackdlo-offline/result/result-20250801_cable_sysid_v2_processed-episode_0001')
 n_cameras = 3
+main_camera_id = 2
 
-n_frames = len(list((base_path / f'camera_1' / 'rgb').glob('*.jpg')))
+n_frames = len(list((base_path / f'camera_{main_camera_id}' / 'rgb').glob('*.jpg')))
 print(f'Number of frames: {n_frames}')
 
 intrs, extrs = load_camera(base_path)
@@ -171,11 +176,11 @@ for frame_id in range(n_frames):
 
     do_vis = True
     if do_vis and frame_id == 0:
-        os.makedirs('pcds_vis_3d_with_robot', exist_ok=True)
+        os.makedirs(save_base_path / 'pcds_vis_3d_with_robot', exist_ok=True)
         vis = o3d.visualization.Visualizer()
         vis.create_window()
-        nodes = o3d.io.read_triangle_mesh(f'pcds/nodes_000000.ply')
-        pcd = o3d.io.read_point_cloud(f'pcds/pcd_000000.ply')
+        nodes = o3d.io.read_triangle_mesh(f'{str(save_base_path)}/pcds/nodes_000000.ply')
+        pcd = o3d.io.read_point_cloud(f'{str(save_base_path)}/pcds/pcd_000000.ply')
         vis.add_geometry(nodes)
         vis.add_geometry(pcd)
 
@@ -194,11 +199,11 @@ for frame_id in range(n_frames):
         vis.poll_events()
         time.sleep(1.0)
         # capture frame
-        vis.capture_screen_image(f'pcds_vis_3d_with_robot/{frame_id:06d}.jpg', do_render=True)
+        vis.capture_screen_image(f'{str(save_base_path)}/pcds_vis_3d_with_robot/{frame_id:06d}.jpg', do_render=True)
 
     elif do_vis:
-        nodes = o3d.io.read_triangle_mesh(f'pcds/nodes_{frame_id:06d}.ply')
-        pcd = o3d.io.read_point_cloud(f'pcds/pcd_{frame_id:06d}.ply')
+        nodes = o3d.io.read_triangle_mesh(f'{str(save_base_path)}/pcds/nodes_{frame_id:06d}.ply')
+        pcd = o3d.io.read_point_cloud(f'{str(save_base_path)}/pcds/pcd_{frame_id:06d}.ply')
         vis.clear_geometries()
         vis.add_geometry(mesh)
         vis.add_geometry(nodes)
@@ -210,5 +215,13 @@ for frame_id in range(n_frames):
         vis.poll_events()
         vis.update_renderer()
         # capture frame
-        vis.capture_screen_image(f'pcds_vis_3d_with_robot/{frame_id:06d}.jpg', do_render=True)
+        vis.capture_screen_image(f'{str(save_base_path)}/pcds_vis_3d_with_robot/{frame_id:06d}.jpg', do_render=True)
+    
+    make_video(
+        image_root=save_base_path / 'pcds_vis_3d_with_robot',
+        video_path=save_base_path / 'pcds_vis_3d_with_robot.mp4',
+        image_pattern='%06d.jpg',
+        frame_rate=30
+    )
+
 

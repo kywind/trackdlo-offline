@@ -20,7 +20,7 @@ import json
 from utils import extract_connected_skeleton
 from trackdlo_tracker import Tracker
 from trackdlo_state import TrackerState
-from segmentation import SegmentationModel, depth2fgpcd
+from segmentation import SegmentationModel, depth2fgpcd, get_mask_raw
 
 
 def get_camera_custom(center=(0, 0, -0.1), distance=0.8, azimuth=160.0, elevation=20):
@@ -78,14 +78,66 @@ def initialize(rgb_path, depth_path, state, video_path):
     image = Image.open(rgb_path)
     depth = cv2.imread(depth_path, cv2.IMREAD_UNCHANGED) / 1000.0
 
+    depth_mask = np.logical_and(depth > 0.0, depth < 1.5)
+
+    bbox_mask = get_mask_raw(depth, state.proj_matrix[:3, :3], state.extr, state.bbox)
+    depth_mask = np.logical_and(depth_mask, bbox_mask)
+
+    # Normalize to [0, 1] for visualization
+    depth_clipped = depth.copy()
+    depth_clipped[depth_clipped > 1.5] = 1.5
+    depth_normalized = (depth_clipped - np.min(depth_clipped)) / (np.max(depth_clipped) - np.min(depth_clipped) + 1e-8)
+
+    # TODO
+    vis_init = False
+
+    if vis_init:
+        depth_vis = (depth_normalized * 255).astype(np.uint8)
+        depth_colored = cv2.applyColorMap(depth_vis, cv2.COLORMAP_VIRIDIS)
+        cv2.imshow("Depth", depth_colored)
+        while True:
+            key = cv2.waitKey(10)
+            if key == 27:  # escape
+                cv2.destroyAllWindows()
+                break
+
     assert state.segmentation_model is not None
     masks, objects, input_boxes = state.segmentation_model.segment(image, depth=depth, intr=state.proj_matrix[:3, :3], extr=state.extr, bbox=state.bbox, text_prompts=state.text_prompts)
     mask = masks[0, 0].astype(np.uint8) * 255  # (H, W)
     mask = cv2.cvtColor(mask.copy(), cv2.COLOR_GRAY2BGR)
 
+    mask = np.logical_and(mask > 0, depth_mask[:, :, None]).astype(np.uint8) * 255
+
+    if vis_init:
+        depth_mask_vis = cv2.addWeighted(depth_colored, 0.5, (depth_mask[:, :, None].repeat(3, axis=2) * 255).astype(np.uint8), 0.5, 0)
+        cv2.imshow("Depth Mask", depth_mask_vis)
+        while True:
+            key = cv2.waitKey(10)
+            if key == 27:  # escape
+                cv2.destroyAllWindows()
+                break
+
+        image_vis = np.array(image)
+        image_vis = cv2.cvtColor(image_vis, cv2.COLOR_RGB2BGR)
+        depth_mask_vis = cv2.addWeighted(image_vis, 0.5, (depth_mask[:, :, None].repeat(3, axis=2) * 255).astype(np.uint8), 0.5, 0)
+        cv2.imshow("Depth Mask on RGB", depth_mask_vis)
+        while True:
+            key = cv2.waitKey(10)
+            if key == 27:  # escape
+                cv2.destroyAllWindows()
+                break
+
+        mask_vis = cv2.addWeighted(image_vis, 0.5, mask, 0.5, 0)
+        cv2.imshow("Final Mask", mask_vis)
+        while True:
+            key = cv2.waitKey(10)
+            if key == 27:  # escape
+                cv2.destroyAllWindows()
+                break
+
     # returns the pixel coord of points (in order). a list of lists
     img_scale = 1
-    extracted_chains = extract_connected_skeleton(visualize_process=False, mask=mask, img_scale=img_scale, seg_length=8, max_curvature=25)
+    extracted_chains = extract_connected_skeleton(visualize_process=vis_init, mask=mask, img_scale=img_scale, seg_length=8, max_curvature=25)
 
     all_pixel_coords = []
     for chain in extracted_chains:
@@ -206,6 +258,7 @@ def tracker_rollout(pc: o3d.geometry.PointCloud,
                     depth: np.ndarray,
                     state: TrackerState,
                     base_path: Path,
+                    save_base_path: Path,
                     frame_id: int) -> Dict[str, Any]:
     """
     Port of the huge C++ `Callback`.  Returns a dict collecting everything the
@@ -334,8 +387,8 @@ def tracker_rollout(pc: o3d.geometry.PointCloud,
                 spheres = sphere
             else:
                 spheres += sphere
-        o3d.io.write_triangle_mesh(str(f'pcds/nodes_{frame_id:06d}.ply'), spheres)
-        o3d.io.write_point_cloud(str(f'pcds/pcd_{frame_id:06d}.ply'), pc_down)
+        o3d.io.write_triangle_mesh(f'{str(save_base_path)}/pcds/nodes_{frame_id:06d}.ply', spheres)
+        o3d.io.write_point_cloud(f'{str(save_base_path)}/pcds/pcd_{frame_id:06d}.ply', pc_down)
 
         # robot
         with open(base_path / 'robot' / f'{frame_id:06d}.json', 'r') as f:
@@ -374,7 +427,7 @@ def tracker_rollout(pc: o3d.geometry.PointCloud,
             'point_cloud_colors': np.asarray(pc_down.colors),
             'visible_nodes': visible_nodes,
         }
-        np.savez_compressed(f'results/{frame_id:06d}.npz', **res)
+        np.savez_compressed(f'{str(save_base_path)}/results/{frame_id:06d}.npz', **res)
 
     return results, state
 
@@ -404,9 +457,11 @@ def main(params):
 
     state.text_prompts = 'white cable.'  # text prompts for segmentation
 
-    base_path = Path('/home/zhangkaifeng/projects/trackdlo-offline/data/20250801_cable_sysid_v2_processed/episode_0001')
+    base_path = Path('/home/zhangkaifeng/projects/trackdlo-offline/data/20250807_cable_sysid_v3_processed/episode_0002')
+    save_base_path = Path('/home/zhangkaifeng/projects/trackdlo-offline/result/result-20250807_cable_sysid_v3_processed-episode_0002')
     n_cameras = 3
     main_camera_id = 2
+    do_full_video_segmentation = True  # TODO True on first run
 
     main_rgb_path = base_path / f'camera_{main_camera_id}' / 'rgb' / '000000.jpg'
     main_depth_path = base_path / f'camera_{main_camera_id}' / 'depth' / '000000.png'
@@ -418,7 +473,7 @@ def main(params):
     intr = intrs[main_camera_id]
     extr = extrs[main_camera_id]
     bbox = np.array([
-        [-2, 2],  # x min, x max
+        [-2, 0.25],  # x min, x max  # TODO hardcoded cable holder position
         [-2, 2],  # y min, y max
         [-2, 2]   # z min, z max
     ]).astype(float)
@@ -434,10 +489,8 @@ def main(params):
 
     print("Initializing...")
 
-    use_initialize_new = False
-    do_video_segmentation = False
-
-    if use_initialize_new or do_video_segmentation:
+    use_new_init = False  # new initialization method is not so good yet
+    if use_new_init or do_full_video_segmentation:
         pts_all = []
         colors_all = []
         for cam_id in range(n_cameras):
@@ -456,11 +509,16 @@ def main(params):
             pts = pts.reshape(480, 848, 3)
             depth_mask = np.logical_and(depth > 0.0, depth < 1.5)
 
+            bbox_mask = get_mask_raw(depth, intrs[cam_id], extrs[cam_id], bbox)
+            depth_mask = np.logical_and(depth_mask, bbox_mask)
+
             assert state.segmentation_model is not None
             masks, objects, input_boxes = state.segmentation_model.segment(image, depth=depth, intr=state.proj_matrix[:3, :3], extr=state.extr, bbox=state.bbox, text_prompts=state.text_prompts)
             mask = masks[0, 0].astype(np.uint8) * 255  # (H, W)
             depth_mask = np.logical_and(depth_mask, mask > 0)  # (H, W)
-            cv2.imwrite(str(f'init_mask_cam_{cam_id}.png'), mask)  # save mask
+
+            os.makedirs(f'{str(save_base_path)}/init_mask', exist_ok=True)
+            cv2.imwrite(f'{str(save_base_path)}/init_mask/cam_{cam_id}.png', mask)  # save mask
 
             pts = pts[depth_mask]  # filter out invalid points
             pts = pts.reshape(-1, 3)
@@ -475,11 +533,11 @@ def main(params):
             colors_all.append(color)
 
             # segment the video
-            if do_video_segmentation:
+            if do_full_video_segmentation:
                 video_path = base_path / f'camera_{cam_id}' / 'rgb'
                 rgb_paths = sorted(glob.glob(str(video_path / '*.jpg')))
-                save_dir_mask = Path(f'mask_cam_{cam_id}')
-                save_dir_mask_vis = Path(f'mask_vis_cam_{cam_id}')
+                save_dir_mask = Path(f'{str(save_base_path)}/mask_cam_{cam_id}')
+                save_dir_mask_vis = Path(f'{str(save_base_path)}/mask_vis_cam_{cam_id}')
                 if save_dir_mask.exists():
                     shutil.rmtree(save_dir_mask)
                 if save_dir_mask_vis.exists():
@@ -488,11 +546,12 @@ def main(params):
                 os.makedirs(save_dir_mask_vis, exist_ok=True)
                 state.segmentation_model.segment_video(mask, objects, input_boxes, video_path, rgb_paths, save_dir_mask, save_dir_mask_vis)
 
-        pts_all = np.concatenate(pts_all, axis=0)
-        colors_all = np.concatenate(colors_all, axis=0)
-        init_nodes = initialize_new(pts_all, state, base_path / 'rgb')
-    
-    if not use_initialize_new:
+        if use_new_init:
+            pts_all = np.concatenate(pts_all, axis=0)
+            colors_all = np.concatenate(colors_all, axis=0)
+            init_nodes = initialize_new(pts_all, state, base_path / 'rgb')
+
+    if not use_new_init:
         rgb_path = main_rgb_path
         depth_path = main_depth_path
         init_nodes = initialize(rgb_path, depth_path, state, base_path / 'rgb')
@@ -528,21 +587,21 @@ def main(params):
     # Frame-by-frame loop (anywhere in your code)
     # ------------------------------------------------------------
 
-    if os.path.exists('test_output'):
-        shutil.rmtree('test_output')
-    os.makedirs('test_output', exist_ok=True)
+    if os.path.exists(save_base_path / 'pcds_vis_2d'):
+        shutil.rmtree(save_base_path / 'pcds_vis_2d')
+    os.makedirs(save_base_path / 'pcds_vis_2d', exist_ok=True)
 
-    if os.path.exists('pcds'):
-        shutil.rmtree('pcds')
-    os.makedirs('pcds', exist_ok=True)
+    if os.path.exists(save_base_path / 'pcds'):
+        shutil.rmtree(save_base_path / 'pcds')
+    os.makedirs(save_base_path / 'pcds', exist_ok=True)
 
-    if os.path.exists('results'):
-        shutil.rmtree('results')
-    os.makedirs('results', exist_ok=True)
+    if os.path.exists(save_base_path / 'results'):
+        shutil.rmtree(save_base_path / 'results')
+    os.makedirs(save_base_path / 'results', exist_ok=True)
 
-    if os.path.exists(base_path / 'tracking'):
-        shutil.rmtree(base_path / 'tracking')
-    os.makedirs(base_path / 'tracking', exist_ok=True)
+    if os.path.exists(save_base_path / 'tracking'):
+        shutil.rmtree(save_base_path / 'tracking')
+    os.makedirs(save_base_path / 'tracking', exist_ok=True)
 
     cnt = 0
     skip_frames = 1
@@ -556,7 +615,7 @@ def main(params):
             if not (base_path / f'camera_{cam_id}' / 'rgb' / f'{t:06d}.jpg').exists():
                 import ipdb; ipdb.set_trace()
             color = cv2.imread(str(base_path / f'camera_{cam_id}' / 'rgb' / f'{t:06d}.jpg'))  # H×W×3
-            mask = cv2.imread(str(Path(f'mask_cam_{cam_id}') / f'{t:06d}.png'), cv2.IMREAD_GRAYSCALE)
+            mask = cv2.imread(str(save_base_path / f'mask_cam_{cam_id}' / f'{t:06d}.png'), cv2.IMREAD_GRAYSCALE)
             depth = cv2.imread(str(base_path / f'camera_{cam_id}' / 'depth' / f'{t:06d}.png'), cv2.IMREAD_UNCHANGED) / 1000.0  # H×W
             color = cv2.cvtColor(color, cv2.COLOR_BGR2RGB)  # OpenCV BGR → RGB
             color = color.astype(np.float32) / 255.0  # convert to float32 [0, 1]
@@ -570,6 +629,10 @@ def main(params):
             pts_orig = pts.copy()  # (H, W, 3)
             depth_mask = np.logical_and(depth > 0.0, depth < 1.5)
             depth_mask_orig = depth_mask.copy()
+
+            # new: only keep points within the bbox
+            bbox_mask = get_mask_raw(depth, intrs[cam_id], extrs[cam_id], state.bbox)
+            depth_mask = np.logical_and(depth_mask, bbox_mask)
 
             depth_mask = np.logical_and(depth_mask, mask > 0)  # (H, W)
 
@@ -602,6 +665,40 @@ def main(params):
         if True:
             pts_all = np.concatenate(pts_all, axis=0)
             colors_all = np.concatenate(colors_all, axis=0)
+
+            # new: remove points near the gripper
+            remove_points_near_gripper = True
+            if remove_points_near_gripper:
+                with open(base_path / 'robot' / f'{t:06d}.json', 'r') as f:
+                        robot_data = json.load(f)
+
+                fingertip_to_base = np.array(robot_data['obs.fingertip2base'])
+                wrist_to_base = np.array(robot_data['obs.ee2base'])
+
+                # lift the fingertip up a bit
+                fingertip_to_base = fingertip_to_base.copy()
+                actual_length = 0.155
+                fingertip_to_base[:3, 3] = wrist_to_base[:3, 3] * (0.175 - actual_length) / 0.175 + fingertip_to_base[:3, 3] * actual_length / 0.175
+
+                cam_to_base = np.array([
+                    [-0.024842,  0.739324, -0.672891,  0.834982],
+                    [ 0.999691,  0.017805, -0.017344,  0.048634],
+                    [-0.000842, -0.673114, -0.739538,  0.476852],
+                    [ 0.,        0.,        0.,        1.      ]
+                ])  # cam2base
+                base_to_cam = np.linalg.inv(cam_to_base)  # base2cam
+                intrs, extrs = load_camera(base_path)
+                board_to_cam = extrs[1]
+                cam_to_board = np.linalg.inv(board_to_cam)
+                base_to_board = cam_to_board @ base_to_cam
+                fingertip_to_board = base_to_board @ fingertip_to_base
+
+                fingertip = fingertip_to_board[:3, 3]
+
+                pts_mask = np.linalg.norm(pts_all - fingertip, axis=1) > 0.025  # keep points further away from the fingertip
+                pts_all = pts_all[pts_mask]
+                colors_all = colors_all[pts_mask]
+
             pcd = o3d.geometry.PointCloud()
             pcd.points = o3d.utility.Vector3dVector(pts_all)
             pcd.colors = o3d.utility.Vector3dVector(colors_all)
@@ -635,22 +732,29 @@ def main(params):
         print(f'Frame {t}, number of points: {len(pcd.points)}')
         
         rgb = cv2.imread(str(base_path / f'camera_{main_camera_id}' / 'rgb' / f'{t:06d}.jpg'))  # H×W×3
-        mask = cv2.imread(str(Path(f'mask_cam_{main_camera_id}') / f'{t:06d}.png'), cv2.IMREAD_GRAYSCALE)
+        mask = cv2.imread(str(save_base_path / f'mask_cam_{main_camera_id}' / f'{t:06d}.png'), cv2.IMREAD_GRAYSCALE)
         depth = cv2.imread(str(base_path / f'camera_{main_camera_id}' / 'depth' / f'{t:06d}.png'), cv2.IMREAD_UNCHANGED) / 1000.0  # H×W
         rgb = cv2.cvtColor(rgb, cv2.COLOR_BGR2RGB)  # OpenCV BGR → RGB
+
+        # new: only keep points within 1.5m and within the bbox
+        depth_mask = np.logical_and(depth > 0.0, depth < 1.5)
+        bbox_mask = get_mask_raw(depth, state.proj_matrix[:3, :3], state.extr, state.bbox)
+        depth_mask = np.logical_and(depth_mask, bbox_mask)
+
+        mask = np.logical_and(mask > 0, depth_mask).astype(np.uint8) * 255
 
         # ------------------------------------------------------------------ #
         # Run the first tracking step
         # ------------------------------------------------------------------ #
 
-        outputs, state = tracker_rollout(pcd, rgb, mask, depth, state, base_path, t)
-        cv2.imwrite(f'test_output/{cnt:06d}.jpg', outputs["tracking_img"])
+        outputs, state = tracker_rollout(pcd, rgb, mask, depth, state, base_path, save_base_path, t)
+        cv2.imwrite(f'{str(save_base_path)}/pcds_vis_2d/{cnt:06d}.jpg', outputs["tracking_img"])
         cnt += 1
 
-        with open(f'{str(base_path)}/tracking/{t:06d}.pkl', 'wb') as f:
+        with open(f'{str(save_base_path)}/tracking/{t:06d}.pkl', 'wb') as f:
             pkl.dump(outputs['result_nodes'], f)
 
-        camera_meta = get_camera_custom(center=(0, 0, -0.2), distance=0.5, azimuth=90.0, elevation=40)
+        camera_meta = get_camera_custom(center=(0, 0, -0.2), distance=1.0, azimuth=45.0, elevation=40)
         intr_vis = camera_meta['intr']
         extr_vis = camera_meta['w2c']
         
@@ -704,11 +808,11 @@ def main(params):
             arrow_pcd.rotate(fingertip_orientation, center=arrow_start)
 
         if do_vis and t == 0:
-            os.makedirs('pcds_vis_3d', exist_ok=True)
+            os.makedirs(save_base_path / 'pcds_vis_3d', exist_ok=True)
             vis = o3d.visualization.Visualizer()
             vis.create_window()
-            nodes = o3d.io.read_triangle_mesh(f'pcds/nodes_000000.ply')
-            pcd = o3d.io.read_point_cloud(f'pcds/pcd_000000.ply')
+            nodes = o3d.io.read_triangle_mesh(f'{str(save_base_path)}/pcds/nodes_000000.ply')
+            pcd = o3d.io.read_point_cloud(f'{str(save_base_path)}/pcds/pcd_000000.ply')
             vis.add_geometry(nodes)
             vis.add_geometry(pcd)
             vis.add_geometry(arrow_pcd)
@@ -728,11 +832,11 @@ def main(params):
             vis.poll_events()
             time.sleep(1.0)
             # capture frame
-            vis.capture_screen_image(f'pcds_vis_3d/{t:06d}.jpg', do_render=True)
+            vis.capture_screen_image(f'{str(save_base_path)}/pcds_vis_3d/{t:06d}.jpg', do_render=True)
 
         elif do_vis:
-            nodes = o3d.io.read_triangle_mesh(f'pcds/nodes_{t:06d}.ply')
-            pcd = o3d.io.read_point_cloud(f'pcds/pcd_{t:06d}.ply')
+            nodes = o3d.io.read_triangle_mesh(f'{str(save_base_path)}/pcds/nodes_{t:06d}.ply')
+            pcd = o3d.io.read_point_cloud(f'{str(save_base_path)}/pcds/pcd_{t:06d}.ply')
             vis.clear_geometries()
             vis.add_geometry(mesh)
             vis.add_geometry(nodes)
@@ -745,18 +849,18 @@ def main(params):
             vis.poll_events()
             vis.update_renderer()
             # capture frame
-            vis.capture_screen_image(f'pcds_vis_3d/{t:06d}.jpg', do_render=True)
+            vis.capture_screen_image(f'{str(save_base_path)}/pcds_vis_3d/{t:06d}.jpg', do_render=True)
 
     make_video(
-        image_root=Path('test_output'),
-        video_path=Path('test_output.mp4'),
+        image_root=save_base_path / 'pcds_vis_2d',
+        video_path=save_base_path / 'pcds_vis_2d.mp4',
         image_pattern='%06d.jpg',
         frame_rate=30
     )
 
     make_video(
-        image_root=Path('pcds_vis_3d'),
-        video_path=Path('pcds_vis_3d.mp4'),
+        image_root=save_base_path / 'pcds_vis_3d',
+        video_path=save_base_path / 'pcds_vis_3d.mp4',
         image_pattern='%06d.jpg',
         frame_rate=30
     )

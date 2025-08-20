@@ -39,9 +39,9 @@ def load_camera(episode_data_dir):
     return intr, extrs
 
 
-base_path = Path('/home/zhangkaifeng/projects/trackdlo-offline/data/20250801_cable_sysid_v2_processed/episode_0001')
+base_path = Path('/home/zhangkaifeng/projects/trackdlo-offline/data/20250807_cable_sysid_v3_processed/episode_0002')
 n_cameras = 3
-main_camera_id = 1
+main_camera_id = 2
 
 main_rgb_path = base_path / f'camera_{main_camera_id}' / 'rgb' / '000000.jpg'
 main_depth_path = base_path / f'camera_{main_camera_id}' / 'depth' / '000000.png'
