@@ -1,17 +1,9 @@
 from pathlib import Path
-from typing import List, Tuple, Dict, Any, Optional
-
-import struct
-import time
+import argparse
 import cv2
 import numpy as np
-from PIL import Image
-import torch
 import open3d as o3d
-import scipy
-import subprocess
-import glob
-import os
+
 
 def depth2fgpcd(depth, intrinsic_matrix):
     H, W = depth.shape
@@ -39,54 +31,54 @@ def load_camera(episode_data_dir):
     return intr, extrs
 
 
-base_path = Path('/home/zhangkaifeng/projects/trackdlo-offline/data/20250807_cable_sysid_v3_processed/episode_0002')
-n_cameras = 3
-main_camera_id = 2
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("base_path", type=Path, help="Episode directory path")
+    parser.add_argument("--n_cameras", type=int, default=3, help="Number of cameras")
+    parser.add_argument("--main_camera_id", type=int, default=2, help="Main camera ID")
+    args = parser.parse_args()
 
-main_rgb_path = base_path / f'camera_{main_camera_id}' / 'rgb' / '000000.jpg'
-main_depth_path = base_path / f'camera_{main_camera_id}' / 'depth' / '000000.png'
+    base_path = args.base_path
+    n_cameras = args.n_cameras
+    main_camera_id = args.main_camera_id
 
-n_frames = len(list((base_path / f'camera_{main_camera_id}' / 'rgb').glob('*.jpg')))
-print(f'Number of frames: {n_frames}')
+    n_frames = len(list((base_path / f'camera_{main_camera_id}' / 'rgb').glob('*.jpg')))
+    print(f'Number of frames: {n_frames}')
 
-intrs, extrs = load_camera(base_path)
+    intrs, extrs = load_camera(base_path)
 
-for frame_id in range(n_frames):
-    pts_all = []
-    colors_all = []
-    for cam_id in range(n_cameras):
-        rgb_path = base_path / f'camera_{cam_id}' / 'rgb' / f'{frame_id:06d}.jpg'
-        depth_path = base_path / f'camera_{cam_id}' / 'depth' / f'{frame_id:06d}.png'
+    for frame_id in range(n_frames):
+        pts_all = []
+        colors_all = []
+        for cam_id in range(n_cameras):
+            rgb_path = base_path / f'camera_{cam_id}' / 'rgb' / f'{frame_id:06d}.jpg'
+            depth_path = base_path / f'camera_{cam_id}' / 'depth' / f'{frame_id:06d}.png'
 
-        color = cv2.imread(rgb_path)
-        color = cv2.cvtColor(color, cv2.COLOR_BGR2RGB)
-        color = color.astype(np.float32) / 255.0
-        depth = cv2.imread(depth_path, cv2.IMREAD_UNCHANGED) / 1000.0
-        pts = depth2fgpcd(
-            depth,
-            intrs[cam_id]
-        )
-        pts = pts.reshape(480, 848, 3)
-        depth_mask = np.logical_and(depth > 0.0, depth < 1.5)
-        pts = pts[depth_mask]  # filter out invalid points
-        pts = pts.reshape(-1, 3)
+            color = cv2.imread(str(rgb_path))
+            color = cv2.cvtColor(color, cv2.COLOR_BGR2RGB)
+            color = color.astype(np.float32) / 255.0
+            depth = cv2.imread(str(depth_path), cv2.IMREAD_UNCHANGED) / 1000.0
 
-        color = color[depth_mask]
-        color = color.reshape(-1, 3)  # (N, 3)
+            pts = depth2fgpcd(depth, intrs[cam_id]).reshape(480, 848, 3)
+            depth_mask = np.logical_and(depth > 0.0, depth < 1.5)
+            pts = pts[depth_mask].reshape(-1, 3)
+            color = color[depth_mask].reshape(-1, 3)
 
-        w2c = extrs[cam_id]
-        pts = (np.linalg.inv(w2c) @ np.concatenate([pts, np.ones((pts.shape[0], 1)).astype(np.float32)], axis=1).T).T[:, :3]  # (N, 3)
-        pts = pts.reshape(-1, 3)
-        pts_all.append(pts)
-        colors_all.append(color)
-        # import ipdb; ipdb.set_trace()
+            w2c = extrs[cam_id]
+            pts = (np.linalg.inv(w2c) @ np.concatenate(
+                [pts, np.ones((pts.shape[0], 1)).astype(np.float32)], axis=1).T).T[:, :3]
 
-    pts_all = np.concatenate(pts_all, axis=0)
-    colors_all = np.concatenate(colors_all, axis=0)
-    pcd = o3d.geometry.PointCloud()
-    pcd.points = o3d.utility.Vector3dVector(pts_all)
-    pcd.colors = o3d.utility.Vector3dVector(colors_all)
-    axis = o3d.geometry.TriangleMesh.create_coordinate_frame(size=0.1, origin=[0, 0, 0])
-    # o3d.io.write_point_cloud(f'pcds/pcd_{frame_id}.ply', pcd)
-    o3d.visualization.draw_geometries([pcd, axis])
+            pts_all.append(pts)
+            colors_all.append(color)
 
+        pts_all = np.concatenate(pts_all, axis=0)
+        colors_all = np.concatenate(colors_all, axis=0)
+        pcd = o3d.geometry.PointCloud()
+        pcd.points = o3d.utility.Vector3dVector(pts_all)
+        pcd.colors = o3d.utility.Vector3dVector(colors_all)
+        axis = o3d.geometry.TriangleMesh.create_coordinate_frame(size=0.1, origin=[0, 0, 0])
+        o3d.visualization.draw_geometries([pcd, axis])
+
+
+if __name__ == "__main__":
+    main()

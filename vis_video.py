@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 import subprocess
 import glob
@@ -21,14 +22,30 @@ def make_video(
         str(video_path)
     ])
 
-if __name__ == '__main__':
-    
-    base_path = '/home/zhangkaifeng/projects/trackdlo-offline/data/20250807_cable_sysid_v3_processed'
+
+def main():
+    parser = argparse.ArgumentParser(description="Create videos from image sequences using ffmpeg.")
+
+    parser.add_argument("base_path", type=str,
+                        help="Base directory containing episode_* folders.")
+    parser.add_argument("--n_cameras", type=int, default=3,
+                        help="Number of cameras per episode (default: 3).")
+    parser.add_argument("--image_pattern", type=str, default="%06d.jpg",
+                        help="Image filename pattern (default: %%06d.jpg).")
+    parser.add_argument("--frame_rate", type=int, default=30,
+                        help="Frame rate for the output video (default: 30).")
+
+    args = parser.parse_args()
+
+    base_path = Path(args.base_path)
     n_episodes = len(glob.glob(f'{base_path}/episode_*/'))
-    n_cameras = 3
 
     for episode_id in range(n_episodes):
-        for cam_id in range(n_cameras):
-            img_dir = f'{base_path}/episode_{episode_id:04d}/camera_{cam_id}/rgb'
-            video_dir = f'{base_path}/episode_{episode_id:04d}_camera_{cam_id}.mp4'
-            make_video(Path(img_dir), video_dir, '%06d.jpg', 30)
+        for cam_id in range(args.n_cameras):
+            img_dir = base_path / f'episode_{episode_id:04d}' / f'camera_{cam_id}' / 'rgb'
+            video_path = base_path / f'episode_{episode_id:04d}_camera_{cam_id}.mp4'
+            make_video(img_dir, video_path, args.image_pattern, args.frame_rate)
+
+
+if __name__ == '__main__':
+    main()

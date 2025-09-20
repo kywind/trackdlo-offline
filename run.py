@@ -16,21 +16,23 @@ import shutil
 import pickle as pkl
 import math
 import json
+import argparse
 
 from utils import extract_connected_skeleton
 from trackdlo_tracker import Tracker
 from trackdlo_state import TrackerState
 from segmentation import SegmentationModel, depth2fgpcd, get_mask_raw
+from vis_video import make_video
 
 
-def get_camera_custom(center=(0, 0, -0.1), distance=0.8, azimuth=160.0, elevation=20):
+def get_camera_custom(center=(0, 0, -0.1), distance=0.8, azimuth=160.0, elevation=20, w=848, h=480):
     target = np.array(center)
     theta = 90 + azimuth
     z = distance * math.sin(math.radians(-elevation))
     y = math.cos(math.radians(theta)) * distance * math.cos(math.radians(-elevation))
     x = math.sin(math.radians(theta)) * distance * math.cos(math.radians(-elevation))
     origin = target + np.array([x, y, z])
-    
+
     look_at = target - origin
     look_at /= np.linalg.norm(look_at)
     up = np.array([0.0, 0.0, 1.0])
@@ -42,8 +44,6 @@ def get_camera_custom(center=(0, 0, -0.1), distance=0.8, azimuth=160.0, elevatio
     w2c[:3, 2] = look_at
     w2c[:3, 3] = origin
     w2c = np.linalg.inv(w2c)
-    w = 848
-    h = 480
     intr = np.array(
         [[w / 2 * 1.0, 0., w / 2],
         [0., w / 2 * 1.0, h / 2],
@@ -71,7 +71,7 @@ def load_camera(episode_data_dir):
     return intr, extrs
 
 
-def initialize(rgb_path, depth_path, state, video_path):
+def initialize(rgb_path, depth_path, state, video_path, visualize_process=False):
 
     print("Initializing...")
 
@@ -88,10 +88,7 @@ def initialize(rgb_path, depth_path, state, video_path):
     depth_clipped[depth_clipped > 1.5] = 1.5
     depth_normalized = (depth_clipped - np.min(depth_clipped)) / (np.max(depth_clipped) - np.min(depth_clipped) + 1e-8)
 
-    # TODO
-    vis_init = False
-
-    if vis_init:
+    if visualize_process:
         depth_vis = (depth_normalized * 255).astype(np.uint8)
         depth_colored = cv2.applyColorMap(depth_vis, cv2.COLORMAP_VIRIDIS)
         cv2.imshow("Depth", depth_colored)
@@ -108,7 +105,7 @@ def initialize(rgb_path, depth_path, state, video_path):
 
     mask = np.logical_and(mask > 0, depth_mask[:, :, None]).astype(np.uint8) * 255
 
-    if vis_init:
+    if visualize_process:
         depth_mask_vis = cv2.addWeighted(depth_colored, 0.5, (depth_mask[:, :, None].repeat(3, axis=2) * 255).astype(np.uint8), 0.5, 0)
         cv2.imshow("Depth Mask", depth_mask_vis)
         while True:
@@ -137,7 +134,8 @@ def initialize(rgb_path, depth_path, state, video_path):
 
     # returns the pixel coord of points (in order). a list of lists
     img_scale = 1
-    extracted_chains = extract_connected_skeleton(visualize_process=vis_init, mask=mask, img_scale=img_scale, seg_length=8, max_curvature=25)
+    extracted_chains = extract_connected_skeleton(visualize_process=visualize_process, 
+            mask=mask, img_scale=img_scale, seg_length=8, max_curvature=25)
 
     all_pixel_coords = []
     for chain in extracted_chains:
@@ -162,35 +160,6 @@ def initialize(rgb_path, depth_path, state, video_path):
     extracted_chains_3d = extracted_chains_3d.T
 
     print('Finished converting pixel coords to 3D.')
-
-    # do not include those without depth values
-    extracted_chains_3d = extracted_chains_3d[((extracted_chains_3d[:, 0] != 0) | (extracted_chains_3d[:, 1] != 0) | (extracted_chains_3d[:, 2] != 0))]
-
-    print('Number of points after filtering:', len(extracted_chains_3d))
-
-    tck, u = scipy.interpolate.splprep(extracted_chains_3d.T, s=0.001)
-    # 1st fit, less points
-    u_fine = np.linspace(0, 1, 300) # <-- num fit points
-    x_fine, y_fine, z_fine = scipy.interpolate.splev(u_fine, tck)
-    spline_pts = np.vstack((x_fine, y_fine, z_fine)).T
-
-    # 2nd fit, higher accuracy
-    num_true_pts = int(np.sum(np.sqrt(np.sum(np.square(np.diff(spline_pts, axis=0)), axis=1))) * 1000)
-    u_fine = np.linspace(0, 1, num_true_pts) # <-- num true points
-    x_fine, y_fine, z_fine = scipy.interpolate.splev(u_fine, tck)
-    spline_pts = np.vstack((x_fine, y_fine, z_fine)).T
-    total_spline_len = np.sum(np.sqrt(np.sum(np.square(np.diff(spline_pts, axis=0)), axis=1)))
-
-    init_nodes = spline_pts[np.linspace(0, num_true_pts-1, state.num_of_nodes).astype(int)]
-
-    print('Number of nodes:', len(init_nodes))
-
-    return init_nodes
-
-
-def initialize_new(extracted_chains_3d, state, video_path):
-
-    print("Initializing (New)...")
 
     # do not include those without depth values
     extracted_chains_3d = extracted_chains_3d[((extracted_chains_3d[:, 0] != 0) | (extracted_chains_3d[:, 1] != 0) | (extracted_chains_3d[:, 2] != 0))]
@@ -336,7 +305,7 @@ def tracker_rollout(pc: o3d.geometry.PointCloud,
     ones = np.ones((state.Y.shape[0], 1))
     nodes_h = np.hstack([state.Y, ones])              # N×4
 
-    # world frame to camera frame
+    # world (board) frame to camera frame
     nodes_h = (state.w2c @ nodes_h.T).T       # N×4
 
     img_coords = (proj @ nodes_h.T).T                 # N×3
@@ -432,36 +401,65 @@ def tracker_rollout(pc: o3d.geometry.PointCloud,
     return results, state
 
 
-def make_video(
-        image_root: Path,
-        video_path: Path,
-        image_pattern: str = '%04d.png',
-        frame_rate: int = 10):
+def main():
+    # -------- argparse --------
+    ap = argparse.ArgumentParser()
+    ap.add_argument("base_path", type=Path, help="Episode dir (e.g., .../episode_0002)")
+    ap.add_argument("save_base_path", type=Path, help="Output dir for results")
+    ap.add_argument("--text_prompts", type=str, default="white cable.")
+    ap.add_argument("--n_cameras", type=int, default=3, help="Number of cameras (default: 3)")
+    ap.add_argument("--main_camera_id", type=int, default=2, help="Main camera ID (default: 2)")
+    ap.add_argument("--base_to_board_path", type=str, default="data/base_to_board.json")
+    ap.add_argument("--bbox", type=float, nargs=6, default=[-2, 0.25, -2, 2, -2, 2])
+    ap.add_argument("--gripper_length", type=float, default=0.155, help="actual gripper finger z offset from the wrist")
+    ap.add_argument("--do_segmentation", action='store_true',
+                    help="Whether to do segmentation. Should be set to True for the first run.")
+    ap.add_argument("--remove_points_near_gripper", type=bool, default=True,
+                    help="Whether to remove points near the gripper (default: True).")
+    ap.add_argument("--visualize_init_process", action='store_true',
+                    help="Whether to visualize the initialization process.")
+    args = ap.parse_args()
 
-    subprocess.run([
-        'ffmpeg',
-        '-y',
-        '-hide_banner',
-        '-loglevel', 'error',
-        '-framerate', str(frame_rate),
-        '-i', str(image_root / image_pattern),
-        '-c:v', 'libx264',
-        '-pix_fmt', 'yuv420p',
-        str(video_path)
-    ])
+    base_path: Path = args.base_path
+    save_base_path: Path = args.save_base_path
+    n_cameras: int = args.n_cameras
+    main_camera_id: int = args.main_camera_id
+    base_to_board_path: Path = args.base_to_board_path
+    do_segmentation: bool = args.do_segmentation
+    remove_points_near_gripper: bool = args.remove_points_near_gripper
+    gripper_length = args.gripper_length
+    bbox = np.array(args.bbox).astype(float).reshape(3, 2)  # in board frame
 
+    # trackdlo params
+    params = {
+        # ── initialization parameters ────────────────────────────────────────────
+        "num_of_nodes":      50,             # number of nodes to track
 
+        # ── core GLTP / CPD parameters ───────────────────────────────────────────
+        "beta":              0.45,           # MCT kernel width
+        "lambda":            10000,          # MCT rigidity
+        "alpha":             3.0,            # correspondence-prior weight
+        "mu":                0.1,            # noise ratio
+        "max_iter":          50,
+        "tol":               0.0002,
 
-def main(params):
+        # ── visibility & occlusion handling ──────────────────────────────────────
+        "k_vis":             50.0,
+        "d_vis":             0.1,
+        "visibility_threshold": 0.02,       # τ_vis (metres)
+
+        # ── geometry / image specifics ───────────────────────────────────────────
+        "dlo_pixel_width":   5,             # projected rope width (pixels)
+        "downsample_leaf_size": 0.008,       # voxel-grid size (metres)
+
+        # ── pre-processing GLTP (quick alignment) ───────────────────────────────
+        "beta_pre_proc":     3.0,
+        "lambda_pre_proc":   1.0,
+        "lle_weight":        10.0,
+    }
     state = TrackerState(params)
-
-    state.text_prompts = 'white cable.'  # text prompts for segmentation
-
-    base_path = Path('/home/zhangkaifeng/projects/trackdlo-offline/data/20250807_cable_sysid_v3_processed/episode_0002')
-    save_base_path = Path('/home/zhangkaifeng/projects/trackdlo-offline/result/result-20250807_cable_sysid_v3_processed-episode_0002')
-    n_cameras = 3
-    main_camera_id = 2
-    do_full_video_segmentation = True  # TODO True on first run
+    state.text_prompts = args.text_prompts
+    print("Text prompts:", state.text_prompts)
 
     main_rgb_path = base_path / f'camera_{main_camera_id}' / 'rgb' / '000000.jpg'
     main_depth_path = base_path / f'camera_{main_camera_id}' / 'depth' / '000000.png'
@@ -472,11 +470,6 @@ def main(params):
     intrs, extrs = load_camera(base_path)
     intr = intrs[main_camera_id]
     extr = extrs[main_camera_id]
-    bbox = np.array([
-        [-2, 0.25],  # x min, x max  # TODO hardcoded cable holder position
-        [-2, 2],  # y min, y max
-        [-2, 2]   # z min, z max
-    ]).astype(float)
 
     seg_model = SegmentationModel()
 
@@ -489,75 +482,38 @@ def main(params):
 
     print("Initializing...")
 
-    use_new_init = False  # new initialization method is not so good yet
-    if use_new_init or do_full_video_segmentation:
-        pts_all = []
-        colors_all = []
+    if do_segmentation:
         for cam_id in range(n_cameras):
             rgb_path = base_path / f'camera_{cam_id}' / 'rgb' / '000000.jpg'
             depth_path = base_path / f'camera_{cam_id}' / 'depth' / '000000.png'
 
             image = Image.open(rgb_path)
-            color = cv2.imread(rgb_path)
-            color = cv2.cvtColor(color, cv2.COLOR_BGR2RGB)
-            color = color.astype(np.float32) / 255.0
             depth = cv2.imread(depth_path, cv2.IMREAD_UNCHANGED) / 1000.0
-            pts = depth2fgpcd(
-                depth,
-                intrs[cam_id]
-            )
-            pts = pts.reshape(480, 848, 3)
-            depth_mask = np.logical_and(depth > 0.0, depth < 1.5)
-
-            bbox_mask = get_mask_raw(depth, intrs[cam_id], extrs[cam_id], bbox)
-            depth_mask = np.logical_and(depth_mask, bbox_mask)
 
             assert state.segmentation_model is not None
-            masks, objects, input_boxes = state.segmentation_model.segment(image, depth=depth, intr=state.proj_matrix[:3, :3], extr=state.extr, bbox=state.bbox, text_prompts=state.text_prompts)
+            masks, objects, input_boxes = state.segmentation_model.segment(image, depth=depth, 
+                    intr=state.proj_matrix[:3, :3], extr=state.extr, bbox=state.bbox, text_prompts=state.text_prompts)
             mask = masks[0, 0].astype(np.uint8) * 255  # (H, W)
-            depth_mask = np.logical_and(depth_mask, mask > 0)  # (H, W)
 
             os.makedirs(f'{str(save_base_path)}/init_mask', exist_ok=True)
             cv2.imwrite(f'{str(save_base_path)}/init_mask/cam_{cam_id}.png', mask)  # save mask
 
-            pts = pts[depth_mask]  # filter out invalid points
-            pts = pts.reshape(-1, 3)
-
-            color = color[depth_mask]
-            color = color.reshape(-1, 3)  # (N, 3)
-
-            w2c = extrs[cam_id]
-            pts = (np.linalg.inv(w2c) @ np.concatenate([pts, np.ones((pts.shape[0], 1)).astype(np.float32)], axis=1).T).T[:, :3]  # (N, 3)
-            pts = pts.reshape(-1, 3)
-            pts_all.append(pts)
-            colors_all.append(color)
-
             # segment the video
-            if do_full_video_segmentation:
-                video_path = base_path / f'camera_{cam_id}' / 'rgb'
-                rgb_paths = sorted(glob.glob(str(video_path / '*.jpg')))
-                save_dir_mask = Path(f'{str(save_base_path)}/mask_cam_{cam_id}')
-                save_dir_mask_vis = Path(f'{str(save_base_path)}/mask_vis_cam_{cam_id}')
-                if save_dir_mask.exists():
-                    shutil.rmtree(save_dir_mask)
-                if save_dir_mask_vis.exists():
-                    shutil.rmtree(save_dir_mask_vis)
-                os.makedirs(save_dir_mask, exist_ok=True)
-                os.makedirs(save_dir_mask_vis, exist_ok=True)
-                state.segmentation_model.segment_video(mask, objects, input_boxes, video_path, rgb_paths, save_dir_mask, save_dir_mask_vis)
+            video_path = base_path / f'camera_{cam_id}' / 'rgb'
+            rgb_paths = sorted(glob.glob(str(video_path / '*.jpg')))
+            save_dir_mask = Path(f'{str(save_base_path)}/mask_cam_{cam_id}')
+            save_dir_mask_vis = Path(f'{str(save_base_path)}/mask_vis_cam_{cam_id}')
+            if save_dir_mask.exists():
+                shutil.rmtree(save_dir_mask)
+            if save_dir_mask_vis.exists():
+                shutil.rmtree(save_dir_mask_vis)
+            os.makedirs(save_dir_mask, exist_ok=True)
+            os.makedirs(save_dir_mask_vis, exist_ok=True)
+            state.segmentation_model.segment_video(mask, objects, input_boxes, video_path, rgb_paths, save_dir_mask, save_dir_mask_vis)
 
-        if use_new_init:
-            pts_all = np.concatenate(pts_all, axis=0)
-            colors_all = np.concatenate(colors_all, axis=0)
-            init_nodes = initialize_new(pts_all, state, base_path / 'rgb')
-
-    if not use_new_init:
-        rgb_path = main_rgb_path
-        depth_path = main_depth_path
-        init_nodes = initialize(rgb_path, depth_path, state, base_path / 'rgb')
-
-        w2c = extr.copy()  # 4×4
-        init_nodes = (np.linalg.inv(w2c) @ np.concatenate([init_nodes, np.ones((init_nodes.shape[0], 1)).astype(np.float32)], axis=1).T).T[:, :3]
+    init_nodes = initialize(main_rgb_path, main_depth_path, state, base_path / 'rgb', visualize_process=args.visualize_init_process)
+    w2c = extr.copy()  # 4×4
+    init_nodes = (np.linalg.inv(w2c) @ np.concatenate([init_nodes, np.ones((init_nodes.shape[0], 1)).astype(np.float32)], axis=1).T).T[:, :3]
 
     state.init_nodes = init_nodes  # N×3
 
@@ -636,98 +592,64 @@ def main(params):
 
             depth_mask = np.logical_and(depth_mask, mask > 0)  # (H, W)
 
-            if True:
-                pts = pts[depth_mask]  # filter out invalid points
-                pts = pts.reshape(-1, 3)
+            pts = pts[depth_mask]  # filter out invalid points
+            pts = pts.reshape(-1, 3)
 
-                color = color[depth_mask]
-                color = color.reshape(-1, 3)  # (N, 3)
+            color = color[depth_mask]
+            color = color.reshape(-1, 3)  # (N, 3)
 
-                w2c = extrs[cam_id]
-                pts = (np.linalg.inv(w2c) @ np.concatenate([pts, np.ones((pts.shape[0], 1)).astype(np.float32)], axis=1).T).T[:, :3]  # (N, 3)
-                pts = pts.reshape(-1, 3)
-                pts_all.append(pts)
-                colors_all.append(color)
+            w2c = extrs[cam_id]
+            pts = (np.linalg.inv(w2c) @ np.concatenate([pts, np.ones((pts.shape[0], 1)).astype(np.float32)], axis=1).T).T[:, :3]  # (N, 3)
+            pts = pts.reshape(-1, 3)
+            pts_all.append(pts)
+            colors_all.append(color)
 
-            # if False:
-            #     pts = pts_orig[depth_mask_orig]  # filter out invalid points
-            #     pts = pts.reshape(-1, 3)
+        pts_all = np.concatenate(pts_all, axis=0)
+        colors_all = np.concatenate(colors_all, axis=0)
 
-            #     color = color_orig[depth_mask_orig]
-            #     color = color.reshape(-1, 3)  # (N, 3)
+        with open(base_to_board_path, 'r') as f:
+            base_to_board = json.load(f)
+        base_to_board = np.array(base_to_board['base_to_board']).astype(np.float32).reshape(4, 4)
 
-            #     w2c = extrs[cam_id]
-            #     pts = (np.linalg.inv(w2c) @ np.concatenate([pts, np.ones((pts.shape[0], 1)).astype(np.float32)], axis=1).T).T[:, :3]  # (N, 3)
-            #     pts = pts.reshape(-1, 3)
-            #     pts_vis_all.append(pts)
-            #     colors_vis_all.append(color)
-        
-        if True:
-            pts_all = np.concatenate(pts_all, axis=0)
-            colors_all = np.concatenate(colors_all, axis=0)
+        # remove points near the gripper to prevent segmentation artifacts
+        if remove_points_near_gripper:
+            with open(base_path / 'robot' / f'{t:06d}.json', 'r') as f:
+                robot_data = json.load(f)
 
-            # new: remove points near the gripper
-            remove_points_near_gripper = True
-            if remove_points_near_gripper:
-                with open(base_path / 'robot' / f'{t:06d}.json', 'r') as f:
-                        robot_data = json.load(f)
+            fingertip_to_base = np.array(robot_data['obs.fingertip2base'])
+            wrist_to_base = np.array(robot_data['obs.ee2base'])
 
-                fingertip_to_base = np.array(robot_data['obs.fingertip2base'])
-                wrist_to_base = np.array(robot_data['obs.ee2base'])
+            # lift the fingertip up a bit
+            fingertip_to_base = fingertip_to_base.copy()
+            fingertip_to_base[:3, 3] = wrist_to_base[:3, 3] * (0.175 - gripper_length) / 0.175 + fingertip_to_base[:3, 3] * gripper_length / 0.175
 
-                # lift the fingertip up a bit
-                fingertip_to_base = fingertip_to_base.copy()
-                actual_length = 0.155
-                fingertip_to_base[:3, 3] = wrist_to_base[:3, 3] * (0.175 - actual_length) / 0.175 + fingertip_to_base[:3, 3] * actual_length / 0.175
+            fingertip_to_board = base_to_board @ fingertip_to_base
+            fingertip = fingertip_to_board[:3, 3]
 
-                cam_to_base = np.array([
-                    [-0.024842,  0.739324, -0.672891,  0.834982],
-                    [ 0.999691,  0.017805, -0.017344,  0.048634],
-                    [-0.000842, -0.673114, -0.739538,  0.476852],
-                    [ 0.,        0.,        0.,        1.      ]
-                ])  # cam2base
-                base_to_cam = np.linalg.inv(cam_to_base)  # base2cam
-                intrs, extrs = load_camera(base_path)
-                board_to_cam = extrs[1]
-                cam_to_board = np.linalg.inv(board_to_cam)
-                base_to_board = cam_to_board @ base_to_cam
-                fingertip_to_board = base_to_board @ fingertip_to_base
+            pts_mask = np.linalg.norm(pts_all - fingertip, axis=1) > 0.025  # keep points further away from the fingertip
+            pts_all = pts_all[pts_mask]
+            colors_all = colors_all[pts_mask]
 
-                fingertip = fingertip_to_board[:3, 3]
+        pcd = o3d.geometry.PointCloud()
+        pcd.points = o3d.utility.Vector3dVector(pts_all)
+        pcd.colors = o3d.utility.Vector3dVector(colors_all)
 
-                pts_mask = np.linalg.norm(pts_all - fingertip, axis=1) > 0.025  # keep points further away from the fingertip
-                pts_all = pts_all[pts_mask]
-                colors_all = colors_all[pts_mask]
-
-            pcd = o3d.geometry.PointCloud()
-            pcd.points = o3d.utility.Vector3dVector(pts_all)
-            pcd.colors = o3d.utility.Vector3dVector(colors_all)
-
-            # pcd = pcd.voxel_down_sample(voxel_size=0.02)
-
-            outliers = None
-            new_outlier = None
-            rm_iter = 0
-            while new_outlier is None or len(new_outlier.points) > 0:
-                _, inlier_idx = pcd.remove_statistical_outlier(
-                    nb_neighbors = 200, std_ratio = 2.5 + rm_iter * 0.5
-                )
-                new_pcd = pcd.select_by_index(inlier_idx)
-                new_outlier = pcd.select_by_index(inlier_idx, invert=True)
-                if outliers is None:
-                    outliers = new_outlier
-                else:
-                    outliers += new_outlier
-                pcd = new_pcd
-                rm_iter += 1
-
-        # if False:
-        #     pts_vis_all = np.concatenate(pts_vis_all, axis=0)
-        #     colors_vis_all = np.concatenate(colors_vis_all, axis=0)
-        #     pcd_vis = o3d.geometry.PointCloud()
-        #     pcd_vis.points = o3d.utility.Vector3dVector(pts_vis_all)
-        #     pcd_vis.colors = o3d.utility.Vector3dVector(colors_vis_all)
-        #     o3d.io.write_point_cloud(f'pcds/pcd_full_{t:06d}.ply', pcd_vis)
+        # remove outliers
+        outliers = None
+        new_outlier = None
+        rm_iter = 0
+        while new_outlier is None or len(new_outlier.points) > 0:
+            _, inlier_idx = pcd.remove_statistical_outlier(
+                nb_neighbors = 200, std_ratio = 2.5 + rm_iter * 0.5
+            )
+            new_pcd = pcd.select_by_index(inlier_idx)
+            new_outlier = pcd.select_by_index(inlier_idx, invert=True)
+            if outliers is None:
+                outliers = new_outlier
+            else:
+                outliers += new_outlier
+            pcd = new_pcd
+            rm_iter += 1
 
         print(f'Frame {t}, number of points: {len(pcd.points)}')
         
@@ -757,57 +679,37 @@ def main(params):
         camera_meta = get_camera_custom(center=(0, 0, -0.2), distance=1.0, azimuth=45.0, elevation=40)
         intr_vis = camera_meta['intr']
         extr_vis = camera_meta['w2c']
-        
 
-        do_vis = True
+        # visualize
+        with open(base_path / 'robot' / f'{t:06d}.json', 'r') as f:
+            robot_data = json.load(f)
 
-        if do_vis:
-            with open(base_path / 'robot' / f'{t:06d}.json', 'r') as f:
-                robot_data = json.load(f)
+        fingertip_to_base = np.array(robot_data['obs.fingertip2base'])
+        wrist_to_base = np.array(robot_data['obs.ee2base'])
 
-            fingertip_to_base = np.array(robot_data['obs.fingertip2base'])
-            wrist_to_base = np.array(robot_data['obs.ee2base'])
+        # lift the fingertip up a bit
+        fingertip_to_base = fingertip_to_base.copy()
+        fingertip_to_base[:3, 3] = wrist_to_base[:3, 3] * (0.175 - gripper_length) / 0.175 + fingertip_to_base[:3, 3] * gripper_length / 0.175
+        fingertip_to_board = base_to_board @ fingertip_to_base
 
-            # lift the fingertip up a bit
-            fingertip_to_base = fingertip_to_base.copy()
-            actual_length = 0.155
-            fingertip_to_base[:3, 3] = wrist_to_base[:3, 3] * (0.175 - actual_length) / 0.175 + fingertip_to_base[:3, 3] * actual_length / 0.175
+        fingertip = fingertip_to_board[:3, 3]
+        fingertip_orientation = fingertip_to_board[:3, :3]
+        fingertip_orientation = fingertip_orientation @ np.array([[0, 0, -1], [1, 0, 0], [0, 1, 0]])  # align with the robot's coordinate system
 
-            cam_to_base = np.array([
-                [-0.024842,  0.739324, -0.672891,  0.834982],
-                [ 0.999691,  0.017805, -0.017344,  0.048634],
-                [-0.000842, -0.673114, -0.739538,  0.476852],
-                [ 0.,        0.,        0.,        1.      ]
-            ])  # cam2base
-            base_to_cam = np.linalg.inv(cam_to_base)  # base2cam
-            intrs, extrs = load_camera(base_path)
-            board_to_cam = extrs[1]
-            cam_to_board = np.linalg.inv(board_to_cam)
-            base_to_board = cam_to_board @ base_to_cam
-            fingertip_to_board = base_to_board @ fingertip_to_base
+        # draw an arrow
+        arrow_length = 0.1
+        arrow_start = fingertip
+        arrow_pcd = o3d.geometry.TriangleMesh.create_arrow(
+            cylinder_radius=0.005,
+            cone_radius=0.01,
+            cylinder_height=arrow_length * 0.8,
+            cone_height=arrow_length * 0.2,
+            resolution=20
+        )
+        arrow_pcd.translate(arrow_start)
+        arrow_pcd.rotate(fingertip_orientation, center=arrow_start)
 
-            fingertip = fingertip_to_board[:3, 3]
-            fingertip_orientation = fingertip_to_board[:3, :3]
-            # fingertip_x_axis = np.array([1, 0, 0]) @ fingertip_orientation.T
-            fingertip_orientation = fingertip_orientation @ np.array([[0, 0, -1], [1, 0, 0], [0, 1, 0]])  # align with the robot's coordinate system
-
-            # draw an arrow
-            arrow_length = 0.1
-            arrow_start = fingertip
-            # arrow_end = fingertip + arrow_length * fingertip_x_axis
-            # arrow_points = np.array([arrow_start, arrow_end])
-            # arrow_colors = np.array([[1, 0, 0], [1, 0, 0]])  # red color for the arrow
-            arrow_pcd = o3d.geometry.TriangleMesh.create_arrow(
-                cylinder_radius=0.005,
-                cone_radius=0.01,
-                cylinder_height=arrow_length * 0.8,
-                cone_height=arrow_length * 0.2,
-                resolution=20
-            )
-            arrow_pcd.translate(arrow_start)
-            arrow_pcd.rotate(fingertip_orientation, center=arrow_start)
-
-        if do_vis and t == 0:
+        if t == 0:
             os.makedirs(save_base_path / 'pcds_vis_3d', exist_ok=True)
             vis = o3d.visualization.Visualizer()
             vis.create_window()
@@ -834,7 +736,7 @@ def main(params):
             # capture frame
             vis.capture_screen_image(f'{str(save_base_path)}/pcds_vis_3d/{t:06d}.jpg', do_render=True)
 
-        elif do_vis:
+        else:
             nodes = o3d.io.read_triangle_mesh(f'{str(save_base_path)}/pcds/nodes_{t:06d}.ply')
             pcd = o3d.io.read_point_cloud(f'{str(save_base_path)}/pcds/pcd_{t:06d}.ply')
             vis.clear_geometries()
@@ -867,30 +769,4 @@ def main(params):
 
 
 if __name__ == "__main__":
-    params = {
-        # ── initialization parameters ────────────────────────────────────────────
-        "num_of_nodes":      50,             # number of nodes to track
-
-        # ── core GLTP / CPD parameters ───────────────────────────────────────────
-        "beta":              0.45,           # MCT kernel width
-        "lambda":            10000,          # MCT rigidity
-        "alpha":             3.0,            # correspondence-prior weight
-        "mu":                0.1,            # noise ratio
-        "max_iter":          50,
-        "tol":               0.0002,
-
-        # ── visibility & occlusion handling ──────────────────────────────────────
-        "k_vis":             50.0,
-        "d_vis":             0.1,
-        "visibility_threshold": 0.02,       # τ_vis (metres)
-
-        # ── geometry / image specifics ───────────────────────────────────────────
-        "dlo_pixel_width":   5,             # projected rope width (pixels)
-        "downsample_leaf_size": 0.008,       # voxel-grid size (metres)
-
-        # ── pre-processing GLTP (quick alignment) ───────────────────────────────
-        "beta_pre_proc":     3.0,
-        "lambda_pre_proc":   1.0,
-        "lle_weight":        10.0,
-    }
-    main(params)
+    main()
