@@ -184,12 +184,14 @@ class Tracker:
         M, N, D = Y.shape[0], X.shape[0], 3
         Y0 = Y.copy()
 
-        # -- precompute geodesic kernel G ------------------------------- #
+        # -- arc-length coordinates from Y0 (used for G kernel and geodesic P) #
         dists = np.insert(np.cumsum(np.linalg.norm(np.diff(Y0, axis=0), axis=1)),
-                          0, 0.0)
+                          0, 0.0)   # (M,)
+
+        # -- precompute geodesic kernel G ------------------------------- #
         D_geo = np.abs(dists[:, None] - dists[None, :])
         G = np.exp(-np.sqrt(2) * D_geo / beta) * (2 * D_geo + np.sqrt(2) * beta)
-        G *= 1 / (4 * beta ** 2)               # 1/(2β·2β)
+        G *= 1 / (4 * beta ** 2)
 
         # -- LLE matrix -------------------------------------------------- #
         L = self._calc_LLE_weights(6, Y0)
@@ -204,30 +206,77 @@ class Tracker:
             J[idx, idx] = 1.0
             Y_ext[idx, :] = mat[0, 1:4]
 
-        # -- initialise sigma2 ------------------------------------------ #
-        diff_xy = np.linalg.norm(Y0[:, None, :] - X[None, :, :], axis=2) ** 2
+        # -- initialise sigma2 from Y0 ---------------------------------- #
         if sigma2 == 0:
-            sigma2 = diff_xy.sum() / (D * M * N)
+            diff_init = np.linalg.norm(Y0[:, None, :] - X[None, :, :], axis=2) ** 2
+            sigma2 = diff_init.sum() / (D * M * N)
 
         # -------- EM loop ---------------------------------------------- #
         converged = False
         for it in range(max_iter):
-            # E-step – membership probs P  --------------------------- #
-            diff_xy = np.linalg.norm(Y[:, None, :] - X[None, :, :], axis=2) ** 2
 
-            # visibility weighting (CDCPD trick) --------------------- #
-            shortest_node_pt = np.min(np.linalg.norm(
-                Y[:, None, :] - X[None, :, :], axis=2), axis=1)
-            visible_mask = (shortest_node_pt <= visibility_threshold)
-            P = np.exp(-0.5 * diff_xy / sigma2)
+            # -- node-to-point Euclidean distances ----------------------- #
+            node_to_x = np.linalg.norm(Y[:, None, :] - X[None, :, :], axis=2)  # M×N
+            diff_xy   = node_to_x ** 2                                           # M×N
 
-            c = ((2 * np.pi * sigma2) ** (D / 2) * mu / (1 - mu) * M / N)
-            P /= (P.sum(axis=0, keepdims=True) + c)
+            # shortest distance from each node to any point in X
+            shortest_node_pt = node_to_x.min(axis=1)   # (M,)
+            # clamp: nodes within visibility_threshold treated as fully visible (dist=0)
+            clamped_dist = np.where(shortest_node_pt <= visibility_threshold,
+                                    0.0, shortest_node_pt)
 
-            if visible_nodes and 0 < k_vis:
-                P_vis = np.exp(-k_vis * shortest_node_pt)[:, None]
-                P_vis[~visible_mask, :] = 1.0
-                P *= P_vis
+            # -- initial Euclidean P (only used to locate max_p_nodes) -- #
+            P_euc = np.exp(-0.5 * diff_xy / sigma2)
+            c = (2 * np.pi * sigma2) ** (D / 2) * mu / (1 - mu) * M / N
+            P_euc /= (P_euc.sum(axis=0, keepdims=True) + c)
+
+            # for each point in X, the node with highest responsibility
+            max_p_nodes = P_euc.argmax(axis=0)   # (N,)
+
+            # next-nearest neighbour of max_p_node (one of the two adjacent nodes)
+            cand1 = np.where(max_p_nodes > 0,     max_p_nodes - 1, 2)
+            cand2 = np.where(max_p_nodes < M - 1, max_p_nodes + 1, M - 3)
+            dist_cand1 = node_to_x[cand1, np.arange(N)]
+            dist_cand2 = node_to_x[cand2, np.arange(N)]
+            next_max_p_nodes = np.where(dist_cand1 < dist_cand2, cand1, cand2)  # (N,)
+
+            # -- build geodesic squared-distance matrix ------------------ #
+            lo = np.minimum(max_p_nodes, next_max_p_nodes)   # (N,)
+            hi = np.maximum(max_p_nodes, next_max_p_nodes)   # (N,)
+
+            dist_lo = node_to_x[lo, np.arange(N)]   # Euclidean dist from lo-node to X[i]
+            dist_hi = node_to_x[hi, np.arange(N)]   # Euclidean dist from hi-node to X[i]
+
+            j_idx      = np.arange(M)[:, None]           # M×1
+            left_mask  = j_idx < lo[None, :]              # M×N  (j < lo)
+            right_mask = j_idx > hi[None, :]              # M×N  (j > hi)
+            ref_mask   = (j_idx == lo[None, :]) | (j_idx == hi[None, :])  # M×N (j == lo or hi)
+            # nodes strictly between lo and hi: left as 0 (P=1) matching C++ MatrixXd::Zero init
+            # nodes at lo or hi: Euclidean² (reference nodes)
+
+            # geodesic: arc-distance to the reference node + Euclidean dist to X[i]
+            geo_sq_left  = (np.abs(dists[:, None] - dists[lo][None, :]) + dist_lo[None, :]) ** 2
+            geo_sq_right = (np.abs(dists[:, None] - dists[hi][None, :]) + dist_hi[None, :]) ** 2
+
+            pts_dis_sq_geodesic = (left_mask  * geo_sq_left  +
+                                   right_mask * geo_sq_right +
+                                   ref_mask   * diff_xy)
+            # nodes strictly between lo and hi remain 0 (consistent with C++ MatrixXd::Zero)
+
+            # geodesic P (not yet normalised)
+            P = np.exp(-0.5 * pts_dis_sq_geodesic / sigma2)
+
+            # -- visibility weighting (only when partially occluded) ----- #
+            # C++: condition is visible_nodes.size() != Y.rows() && !empty && k_vis != 0
+            if len(visible_nodes) != M and len(visible_nodes) > 0 and k_vis != 0:
+                # visible nodes get clamped_dist=0 → P_vis=1.0 (full weight)
+                # occluded nodes get P_vis < 1.0 (penalised)
+                P_vis = np.exp(-k_vis * clamped_dist)   # (M,)
+                P_vis /= P_vis.sum()                    # normalise as in C++
+                P *= P_vis[:, None]
+                c_vis = (2 * np.pi * sigma2) ** (D / 2) * mu / (1 - mu) / N
+                P /= (P.sum(axis=0, keepdims=True) + c_vis)
+            else:
                 P /= (P.sum(axis=0, keepdims=True) + c)
 
             # M-step ------------------------------------------------- #
@@ -347,10 +396,6 @@ class Tracker:
                 last_seg = seg_it
         return pairs
 
-    # (The Euclidean traversal variant is even longer; for brevity, and because
-    #  most users align on geodesic traversal, it is omitted.  If you truly
-    #  need `_traverse_euclidean`, port it in the same style.)
-
     def _traverse_euclidean(self,
                         guide_nodes: np.ndarray,
                         visible_nodes: List[int],
@@ -378,11 +423,16 @@ class Tracker:
         if alignment == 0:
             node_pairs.append(np.array([[visible_nodes[0], *guide_nodes[0]]]))
 
-            # consecutive visible nodes starting from the head
-            consecutive = [i for i, v in enumerate(visible_nodes) if i == v]
+            # consecutive visible nodes from the head: break on first gap
+            consecutive = []
+            for i, v in enumerate(visible_nodes):
+                if i == v:
+                    consecutive.append(i)
+                else:
+                    break
 
-            last_found = 0          # index into guide_nodes
-            seg_it = 0              # index into geodesic_coord
+            last_found = 0
+            seg_it = 0
             cur_center = guide_nodes[0].copy()
 
             while (last_found + 1 <= len(consecutive) - 1 and
@@ -397,14 +447,12 @@ class Tracker:
                         guide_nodes[i], guide_nodes[i + 1],
                         cur_center.reshape(3), look_ahead)
 
-                    # skip if no intersection, or if single intersection "overshoots"
                     if (not inters or
                         (len(inters) == 1 and
                         pt2pt_dis(inters[0], guide_nodes[i + 1]) >
                         pt2pt_dis(cur_center, guide_nodes[i + 1]))):
                         continue
 
-                    # choose the intersection closer to the *next* guide node
                     found = True
                     last_found = i
                     if len(inters) == 2:
@@ -433,8 +481,13 @@ class Tracker:
         elif alignment == 1:
             node_pairs.append(np.array([[visible_nodes[-1], *guide_nodes[-1]]]))
 
-            consecutive = [g[-i] for i in range(1, len(visible_nodes) + 1)
-                        if visible_nodes[-i] == len(g) - i]
+            # consecutive visible nodes from the tail: break on first gap
+            consecutive = []
+            for i in range(1, len(visible_nodes) + 1):
+                if visible_nodes[-i] == len(g) - i:
+                    consecutive.append(g[-i])
+                else:
+                    break
 
             last_found = guide_nodes.shape[0] - 1
             seg_it = len(g) - 1
@@ -490,9 +543,12 @@ class Tracker:
             )
 
             # ---- traverse towards tail -------------------------------------
-            consecutive_tail = [visible_nodes[i] for i in
-                                range(alignment_node_idx + 1, len(visible_nodes))
-                                if visible_nodes[i] - visible_nodes[i - 1] == 1]
+            consecutive_tail = []
+            for i in range(alignment_node_idx + 1, len(visible_nodes)):
+                if visible_nodes[i] - visible_nodes[i - 1] == 1:
+                    consecutive_tail.append(visible_nodes[i])
+                else:
+                    break
 
             last_found = alignment_node_idx
             seg_it = visible_nodes[alignment_node_idx]
@@ -540,9 +596,12 @@ class Tracker:
                 seg_it += 1
 
             # ---- traverse towards head -------------------------------------
-            consecutive_head = [visible_nodes[i] for i in
-                                range(alignment_node_idx - 1, -1, -1)
-                                if visible_nodes[i + 1] - visible_nodes[i] == 1]
+            consecutive_head = []
+            for i in range(alignment_node_idx - 1, -1, -1):
+                if visible_nodes[i + 1] - visible_nodes[i] == 1:
+                    consecutive_head.append(visible_nodes[i])
+                else:
+                    break
 
             last_found = alignment_node_idx
             seg_it = visible_nodes[alignment_node_idx]
@@ -600,6 +659,9 @@ class Tracker:
         """
         Port of C++ tracking_step.  Publishes nothing - it merely updates
         `self.Y`, `self.guide_nodes`, `self.correspondence_priors`, `sigma2`.
+
+        visible_nodes     – strictly visible nodes (used only for both-ends-occluded)
+        visible_nodes_ext – gap-filled superset (used everywhere else)
         """
         # Guide nodes = current visible nodes from previous Y
         self.guide_nodes = self.Y[visible_nodes_ext, :] \
@@ -627,18 +689,14 @@ class Tracker:
                                            visible_nodes_ext, 1)[::-1]
             self.correspondence_priors = []
             for i in range(N):
-                if i < pri2[0][0, 0]:
+                pri2_idx = i - (N - len(pri2))
+                if i < pri2[0][0, 0] and i < len(pri1):
                     self.correspondence_priors.append(pri1[i])
-                elif i > pri1[-1][0, 0]:
+                elif i > pri1[-1][0, 0] and 0 <= pri2_idx < len(pri2):
+                    self.correspondence_priors.append(pri2[pri2_idx])
+                elif 0 <= i < len(pri1) and 0 <= pri2_idx < len(pri2):
                     self.correspondence_priors.append(
-                        pri2[i - (N - len(pri2))])
-                else:
-                    try:
-                        avg = 0.5 * (pri1[i] +
-                                     pri2[i - (N - len(pri2))])
-                        self.correspondence_priors.append(avg)
-                    except:
-                        import ipdb; ipdb.set_trace()
+                        0.5 * (pri1[i] + pri2[pri2_idx]))
         elif head_vis and tail_vis:
             # mid-section occlusion – use both traversals
             self.correspondence_priors = self._traverse_euclidean(
@@ -652,12 +710,14 @@ class Tracker:
             self.correspondence_priors = self._traverse_euclidean(
                 self.guide_nodes, visible_nodes_ext, 1)
         else:                 # both ends occluded → align with least-moved
-            idx = min(visible_nodes_ext,
-                      key=lambda i: pt2pt_dis(self.Y[i], self.guide_nodes[
-                          visible_nodes_ext.index(i)]))
-            # Fallback: geodesic alignment on that node
+            # Use strict visible_nodes (not extended) to find the anchor,
+            # matching C++: guide_nodes[i] corresponds to visible_nodes_ext[i]
+            best_pos = min(range(len(visible_nodes)),
+                           key=lambda i: pt2pt_dis(self.Y[visible_nodes[i]],
+                                                   self.guide_nodes[i]))
             self.correspondence_priors = self._traverse_euclidean(
-                self.guide_nodes, visible_nodes_ext, 0, alignment_node_idx=idx)
+                self.guide_nodes, visible_nodes_ext, 2,
+                alignment_node_idx=best_pos)
 
         # Final CPD registration on *all* nodes -------------------------- #
         self.Y, self.sigma2, _ = self._cpd_lle(
