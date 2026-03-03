@@ -18,10 +18,10 @@ import math
 import json
 import argparse
 
-from utils import extract_connected_skeleton
-from trackdlo_tracker import Tracker
-from trackdlo_state import TrackerState
-from segmentation import SegmentationModel, depth2fgpcd, get_mask_raw
+from trackdlo.utils import extract_connected_skeleton
+from trackdlo.trackdlo_tracker import Tracker
+from trackdlo.trackdlo_state import TrackerState
+from trackdlo.segmentation import SegmentationModel, depth2fgpcd, get_mask_raw
 from vis_video import make_video
 
 

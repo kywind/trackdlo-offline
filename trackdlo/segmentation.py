@@ -3,11 +3,19 @@ import cv2
 import torch
 import numpy as np
 from pathlib import Path
-import supervision as sv
 
-from transformers import AutoProcessor, AutoModelForZeroShotObjectDetection 
-from sam2.build_sam import build_sam2, build_sam2_video_predictor
-from sam2.sam2_image_predictor import SAM2ImagePredictor
+try:
+    import supervision as sv
+    from transformers import AutoProcessor, AutoModelForZeroShotObjectDetection
+    from sam2.build_sam import build_sam2, build_sam2_video_predictor
+    from sam2.sam2_image_predictor import SAM2ImagePredictor
+except ImportError as e:
+    raise ImportError(
+        "Segmentation requires sam2 and GroundingDINO. "
+        "Install with:\n"
+        "  pip install -e /path/to/sam2\n"
+        "  pip install -e /path/to/GroundingDINO"
+    ) from e
 
 
 def depth2fgpcd(depth, intrinsic_matrix):
@@ -79,23 +87,23 @@ def sample_points_from_masks(masks, num_points):
 
 class SegmentationModel:
 
-    def __init__(self, model_name='facebook/sam-vit-huge'):
-        checkpoint = str(Path(__file__).parent / "weights/sam2/sam2.1_hiera_large.pt")
-        model_cfg = "configs/sam2.1/sam2.1_hiera_l.yaml"
-        image_predictor = SAM2ImagePredictor(build_sam2(model_cfg, checkpoint))
-        video_predictor = build_sam2_video_predictor(model_cfg, checkpoint)
+    def __init__(self, 
+            sam2_model_cfg="configs/sam2.1/sam2.1_hiera_l.yaml", 
+            sam2_checkpoint="sam2.1_hiera_large.pt",
+            grounding_dino_model_id="IDEA-Research/grounding-dino-tiny",
+        ):
+        image_predictor = SAM2ImagePredictor(build_sam2(sam2_model_cfg, sam2_checkpoint))
+        video_predictor = build_sam2_video_predictor(sam2_model_cfg, sam2_checkpoint)
 
-        model_id = "IDEA-Research/grounding-dino-tiny"
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        processor = AutoProcessor.from_pretrained(model_id)
-        grounding_model = AutoModelForZeroShotObjectDetection.from_pretrained(model_id).to(device)
+        processor = AutoProcessor.from_pretrained(grounding_dino_model_id)
+        grounding_model = AutoModelForZeroShotObjectDetection.from_pretrained(grounding_dino_model_id).to(device)
 
         self.image_predictor = image_predictor
         self.video_predictor = video_predictor
         self.grounding_model = grounding_model
         self.processor = processor
         self.device = device
-        self.model_name = model_name
 
     def segment(self, image, depth=None, intr=None, extr=None, bbox=None, text_prompts=None):
 
@@ -106,7 +114,7 @@ class SegmentationModel:
         results = self.processor.post_process_grounded_object_detection(
             outputs,
             inputs.input_ids,
-            box_threshold=0.25,
+            threshold=0.25,
             text_threshold=0.3,
             target_sizes=[image.size[::-1]]
         )

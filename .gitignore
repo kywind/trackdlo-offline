@@ -16,3 +16,4 @@ third-party
 data
 unused
 result*
+*.egg-info

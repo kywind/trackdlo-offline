@@ -1,8 +1,6 @@
 from typing import Dict, Any, List, Optional
-from trackdlo_tracker import Tracker
+from .trackdlo_tracker import Tracker
 import numpy as np
-
-from segmentation import SegmentationModel  # Assuming this is the correct import path for the segmentation model
 
 
 class TrackerState:
@@ -30,7 +28,7 @@ class TrackerState:
         self.geodesic_node_coord: List[float] = []
 
         # perception-related
-        self.segmentation_model: Optional[SegmentationModel] = None
+        self.segmentation_model: Optional[Any] = None  # SegmentationModel when segmentation extra is installed
         self.extr: np.ndarray = np.empty((4, 4), dtype=float)  # 4 × 4
         self.bbox: np.ndarray = np.empty((3, 2), dtype=float)  # (3, 2) bbox in world coordinates
         self.text_prompts: str = ""  # text prompts for segmentation
