@@ -3,19 +3,7 @@ import cv2
 import torch
 import numpy as np
 from pathlib import Path
-
-try:
-    import supervision as sv
-    from transformers import AutoProcessor, AutoModelForZeroShotObjectDetection
-    from sam2.build_sam import build_sam2, build_sam2_video_predictor
-    from sam2.sam2_image_predictor import SAM2ImagePredictor
-except ImportError as e:
-    raise ImportError(
-        "Segmentation requires sam2 and GroundingDINO. "
-        "Install with:\n"
-        "  pip install -e /path/to/sam2\n"
-        "  pip install -e /path/to/GroundingDINO"
-    ) from e
+import supervision as sv
 
 
 def depth2fgpcd(depth, intrinsic_matrix):
@@ -87,11 +75,24 @@ def sample_points_from_masks(masks, num_points):
 
 class SegmentationModel:
 
-    def __init__(self, 
-            sam2_model_cfg="configs/sam2.1/sam2.1_hiera_l.yaml", 
+    def __init__(self,
+            sam2_model_cfg="configs/sam2.1/sam2.1_hiera_l.yaml",
             sam2_checkpoint="sam2.1_hiera_large.pt",
             grounding_dino_model_id="IDEA-Research/grounding-dino-tiny",
         ):
+        try:
+            from transformers import AutoProcessor, AutoModelForZeroShotObjectDetection
+            from sam2.build_sam import build_sam2, build_sam2_video_predictor
+            from sam2.sam2_image_predictor import SAM2ImagePredictor
+        except ImportError as e:
+            raise ImportError(
+                "SAM2 segmentation backend requires sam2 and GroundingDINO. "
+                "Install with:\n"
+                "  pip install -e /path/to/sam2\n"
+                "  pip install -e /path/to/GroundingDINO\n"
+                "Or use --seg_backend sam3 instead."
+            ) from e
+
         image_predictor = SAM2ImagePredictor(build_sam2(sam2_model_cfg, sam2_checkpoint))
         video_predictor = build_sam2_video_predictor(sam2_model_cfg, sam2_checkpoint)
 
@@ -270,3 +271,184 @@ class SegmentationModel:
                     mask_annotator = sv.MaskAnnotator()
                     annotated_frame = mask_annotator.annotate(scene=annotated_frame, detections=detections)
                     cv2.imwrite(save_dir_mask_vis / f"{frame_idx:06d}.jpg", annotated_frame)
+
+
+class SegmentationModelSam3:
+    """Drop-in replacement for SegmentationModel using SAM3 instead of
+    GroundingDINO + SAM2. Same segment() / segment_video() interface."""
+
+    def __init__(self, confidence_threshold=0.5):
+        try:
+            from sam3.model_builder import build_sam3_image_model
+            from sam3.model.sam3_image_processor import Sam3Processor
+            from sam3.model.sam3_video_predictor import Sam3VideoPredictor
+        except ImportError as e:
+            raise ImportError(
+                "SAM3 segmentation requires sam3. "
+                "Install with:\n"
+                "  pip install -e /path/to/sam3"
+            ) from e
+
+        # Skip parent __init__ (which loads SAM2 + GroundingDINO)
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+
+        # SAM3 image model + processor
+        image_model = build_sam3_image_model(device=self.device, eval_mode=True)
+        self.image_processor = Sam3Processor(
+            image_model, resolution=1008, device=self.device,
+            confidence_threshold=confidence_threshold,
+        )
+
+        # SAM3 video predictor
+        self.video_predictor = Sam3VideoPredictor()
+
+    def segment(self, image, depth=None, intr=None, extr=None, bbox=None, text_prompts=None):
+        # Run SAM3 text-prompted segmentation (replaces GroundingDINO + SAM2)
+        state = self.image_processor.set_image(image)
+        state = self.image_processor.set_text_prompt(text_prompts, state)
+
+        if "masks" not in state or state["masks"].shape[0] == 0:
+            print('No objects detected.')
+            import ipdb; ipdb.set_trace()
+
+        # state["masks"]: [N, 1, H, W] bool, state["boxes"]: [N, 4] xyxy, state["scores"]: [N]
+        masks = state["masks"].squeeze(1).cpu().numpy()   # [N, H, W]
+        scores = state["scores"].float().cpu().numpy()     # [N]
+        input_boxes = state["boxes"].float().cpu().numpy() # [N, 4] xyxy format
+        objects = [text_prompts] * masks.shape[0]
+
+        if len(objects) > 1:
+            print('Multiple objects detected. Number of objects:', len(objects))
+
+            if depth is not None and intr is not None and extr is not None and bbox is not None:
+                # Filter by workspace bounding box
+                raw_mask = get_mask_raw(depth, intr, extr, bbox)
+                objects_masked = []
+                input_boxes_masked = []
+                masks_masked = []
+
+                for i, obj in enumerate(objects):
+                    box = input_boxes[i].astype(int)
+                    mask_box = raw_mask[box[1]:box[3], box[0]:box[2]]
+                    if mask_box.sum() > 0:
+                        objects_masked.append(obj)
+                        input_boxes_masked.append(input_boxes[i])
+                        masks_masked.append(masks[i])
+
+                if len(objects_masked) == 0:
+                    import ipdb; ipdb.set_trace()
+                else:
+                    objects = objects_masked
+                    input_boxes = np.array(input_boxes_masked)
+                    masks = np.stack(masks_masked, axis=0)
+
+                if len(objects) > 1:
+                    print('After masking, multiple objects detected:', len(objects))
+        else:
+            print('Single object detected:', objects)
+
+        # Keep only the top detection when multiple remain
+        if masks.shape[0] > 1:
+            masks = masks[0:1]
+            objects = objects[0:1]
+            input_boxes = input_boxes[0:1]
+
+        # Reshape to match old interface: [N_obj, 1, H, W]
+        masks = masks[:, None, :, :]
+
+        return masks, objects, input_boxes
+
+    def segment_video(self, masks, objects, input_boxes, save_dir_video, rgb_paths, save_dir_mask, save_dir_mask_vis):
+        ann_frame_idx = 0
+        text_prompt = objects[0] if objects else ""
+
+        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+            # Start SAM3 video session
+            response = self.video_predictor.handle_request({
+                "type": "start_session",
+                "resource_path": str(save_dir_video),
+            })
+            session_id = response["session_id"]
+
+            # Add text prompt on the first frame
+            self.video_predictor.handle_request({
+                "type": "add_prompt",
+                "session_id": session_id,
+                "frame_index": ann_frame_idx,
+                "text": text_prompt,
+            })
+
+            # Propagate through video
+            video_segments = {}
+            for result in self.video_predictor.handle_stream_request({
+                "type": "propagate_in_video",
+                "session_id": session_id,
+                "propagation_direction": "forward",
+            }):
+                frame_idx = result["frame_index"]
+                outputs = result["outputs"]
+                out_obj_ids = outputs["out_obj_ids"]       # [N]
+                out_masks = outputs["out_binary_masks"]     # [N, H, W] bool
+                video_segments[frame_idx] = {
+                    int(obj_id): out_masks[i:i+1]
+                    for i, obj_id in enumerate(out_obj_ids)
+                }
+
+            # Close session and free memory
+            self.video_predictor.handle_request({
+                "type": "close_session",
+                "session_id": session_id,
+            })
+            torch.cuda.empty_cache()
+
+            ID_TO_OBJECTS = {i: obj for i, obj in enumerate(objects, start=1)}
+
+            # dir to save intermediate results
+            os.makedirs(save_dir_mask, exist_ok=True)
+            os.makedirs(save_dir_mask_vis, exist_ok=True)
+
+            for idx, (frame_idx, segments) in enumerate(video_segments.items()):
+                if idx != frame_idx:
+                    import ipdb; ipdb.set_trace()
+                img = cv2.imread(os.path.join(rgb_paths[frame_idx]))
+
+                object_ids = list(segments.keys())
+                masks = list(segments.values())
+                masks = np.concatenate(masks, axis=0)
+
+                if masks.shape[0] > 1:
+                    print(f"Multiple masks detected in frame {frame_idx}: {masks.shape[0]}")
+                    masks_save = np.logical_or.reduce(masks, axis=0, keepdims=True)
+                else:
+                    masks_save = masks
+                cv2.imwrite(save_dir_mask / f"{frame_idx:06d}.png", masks_save[0] * 255)
+
+                vis = True
+                if vis:
+                    detections = sv.Detections(
+                        xyxy=sv.mask_to_xyxy(masks),  # (n, 4)
+                        mask=masks, # (n, h, w)
+                        class_id=np.array(object_ids, dtype=np.int32),
+                    )
+                    box_annotator = sv.BoxAnnotator()
+                    annotated_frame = box_annotator.annotate(scene=img.copy(), detections=detections)
+                    label_annotator = sv.LabelAnnotator()
+                    annotated_frame = label_annotator.annotate(annotated_frame, detections=detections, labels=[ID_TO_OBJECTS.get(i, text_prompt) for i in object_ids])
+                    mask_annotator = sv.MaskAnnotator()
+                    annotated_frame = mask_annotator.annotate(scene=annotated_frame, detections=detections)
+                    cv2.imwrite(save_dir_mask_vis / f"{frame_idx:06d}.jpg", annotated_frame)
+
+
+def build_segmentation_model(backend="sam2", **kwargs):
+    """Factory function to create a segmentation model.
+
+    Args:
+        backend: "sam2" for GroundingDINO + SAM2 (default), "sam3" for SAM3.
+        **kwargs: Passed to the chosen model's __init__.
+    """
+    if backend == "sam3":
+        return SegmentationModelSam3(**kwargs)
+    elif backend == "sam2":
+        return SegmentationModel(**kwargs)
+    else:
+        raise ValueError(f"Unknown segmentation backend: {backend!r}. Use 'sam2' or 'sam3'.")

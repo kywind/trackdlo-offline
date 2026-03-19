@@ -21,7 +21,7 @@ import argparse
 from trackdlo.utils import extract_connected_skeleton
 from trackdlo.trackdlo_tracker import Tracker
 from trackdlo.trackdlo_state import TrackerState
-from trackdlo.segmentation import SegmentationModel, depth2fgpcd, get_mask_raw
+from trackdlo.segmentation import SegmentationModel, build_segmentation_model, depth2fgpcd, get_mask_raw
 from vis_video import make_video
 
 
@@ -414,6 +414,8 @@ def main():
     ap.add_argument("--gripper_length", type=float, default=0.155, help="actual gripper finger z offset from the wrist")
     ap.add_argument("--do_segmentation", action='store_true',
                     help="Whether to do segmentation. Should be set to True for the first run.")
+    ap.add_argument("--seg_backend", type=str, default="sam2", choices=["sam2", "sam3"],
+                    help="Segmentation backend: 'sam2' (GroundingDINO+SAM2) or 'sam3' (SAM3)")
     ap.add_argument("--remove_points_near_gripper", type=bool, default=True,
                     help="Whether to remove points near the gripper (default: True).")
     ap.add_argument("--visualize_init_process", action='store_true',
@@ -471,7 +473,7 @@ def main():
     intr = intrs[main_camera_id]
     extr = extrs[main_camera_id]
 
-    seg_model = SegmentationModel()
+    seg_model = build_segmentation_model(backend=args.seg_backend)
 
     # register perception model
     state.segmentation_model = seg_model

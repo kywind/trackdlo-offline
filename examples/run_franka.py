@@ -34,7 +34,7 @@ import argparse
 from trackdlo.utils import extract_connected_skeleton
 from trackdlo.trackdlo_tracker import Tracker
 from trackdlo.trackdlo_state import TrackerState
-from trackdlo.segmentation import SegmentationModel, depth2fgpcd, get_mask_raw
+from trackdlo.segmentation import SegmentationModel, build_segmentation_model, depth2fgpcd, get_mask_raw
 from vis_video import make_video
 
 
@@ -304,6 +304,8 @@ def main():
                     help="Workspace bbox in base frame: xmin xmax ymin ymax zmin zmax")
     ap.add_argument("--gripper_length", type=float, default=0.155)
     ap.add_argument("--do_segmentation", action="store_true")
+    ap.add_argument("--seg_backend", type=str, default="sam2", choices=["sam2", "sam3"],
+                    help="Segmentation backend: 'sam2' (GroundingDINO+SAM2) or 'sam3' (SAM3)")
     ap.add_argument("--remove_points_near_gripper", action="store_true", default=True)
     ap.add_argument("--visualize_init_process", action="store_true")
     args = ap.parse_args()
@@ -359,8 +361,11 @@ def main():
     }
     state = TrackerState(params)
     state.text_prompts        = args.text_prompts
-    state.segmentation_model  = SegmentationModel(
-        sam2_checkpoint=str(Path(__file__).parents[2] / "sam2/checkpoints/sam2.1_hiera_large.pt"))
+    state.segmentation_model  = build_segmentation_model(
+        backend=args.seg_backend,
+        **({"sam2_checkpoint": str(Path(__file__).parents[2] / "sam2/checkpoints/sam2.1_hiera_large.pt")}
+           if args.seg_backend == "sam2" else {}),
+    )
     state.extr                = extr
     state.bbox                = np.array(args.bbox, dtype=float).reshape(3, 2)
     state.proj_matrix         = np.concatenate([intr, np.zeros((3, 1))], axis=1)  # 3×4
@@ -522,11 +527,4 @@ def main():
 
 
 if __name__ == "__main__":
-    save_base_path = Path("/home/zhangkaifeng/projects/sim2real/log/results-trackdlo/20260227-195703-episode_0003")
-    make_video(
-        image_root=save_base_path / "pcds_vis_2d",
-        video_path=save_base_path / "pcds_vis_2d.mp4",
-        image_pattern="%06d.jpg",
-        frame_rate=30
-    )
-    print(f"Done. Results saved to {save_base_path}")
+    main()

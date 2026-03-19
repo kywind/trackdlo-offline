@@ -31,6 +31,7 @@ def line_sphere_intersection(p1: np.ndarray,
     Intersections (0, 1 or 2) between the *segment* p1-p2 and a sphere.
     Each point is returned as a 1×3 ndarray.
     """
+    p1, p2, centre = p1.ravel(), p2.ravel(), centre.ravel()
     d = p2 - p1
     f = p1 - centre
 
