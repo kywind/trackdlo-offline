@@ -251,8 +251,11 @@ class SegmentationModel:
                 masks = np.concatenate(masks, axis=0)
 
                 if masks.shape[0] > 1:
-                    print(f"Multiple masks detected in frame {frame_idx}: {masks.shape[0]}")
-                    masks_save = np.logical_or.reduce(masks, axis=0, keepdims=True)
+                    print(f"Multiple masks detected in frame {frame_idx}: {masks.shape[0]}. Keeping only the largest mask.")
+                    # Keep only the largest mask
+                    areas = [m.sum() for m in masks]
+                    best = int(np.argmax(areas))
+                    masks_save = masks[best:best+1]
                 else:
                     masks_save = masks
                 cv2.imwrite(save_dir_mask / f"{frame_idx:06d}.png", masks_save[0] * 255)
@@ -336,7 +339,30 @@ class SegmentationModelSam3:
                         masks_masked.append(masks[i])
 
                 if len(objects_masked) == 0:
-                    import ipdb; ipdb.set_trace()
+                    # Visualize: none of the detections overlap workspace bbox
+                    img = np.array(image) if not isinstance(image, np.ndarray) else image.copy()
+                    if img.shape[2] == 3 and img.max() <= 1.0:
+                        img = (img * 255).astype(np.uint8)
+                    img_bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR) if img.shape[2] == 3 else img
+                    colors = [(0, 0, 255), (0, 255, 0), (255, 0, 0), (0, 255, 255)]
+                    for i in range(masks.shape[0]):
+                        c = colors[i % len(colors)]
+                        overlay = img_bgr.copy()
+                        overlay[masks[i] > 0] = c
+                        img_bgr = cv2.addWeighted(img_bgr, 0.6, overlay, 0.4, 0)
+                        box = input_boxes[i].astype(int)
+                        cv2.rectangle(img_bgr, (box[0], box[1]), (box[2], box[3]), c, 2)
+                        cv2.putText(img_bgr, f"obj {i} s={scores[i]:.2f}", (box[0], box[1] - 5),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, c, 1)
+                    # Draw workspace bbox projection (resize to match image)
+                    h, w = img_bgr.shape[:2]
+                    raw_mask_vis = cv2.resize(raw_mask.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
+                    raw_mask_vis = cv2.cvtColor(raw_mask_vis * 255, cv2.COLOR_GRAY2BGR)
+                    combined = cv2.addWeighted(img_bgr, 0.7, raw_mask_vis, 0.3, 0)
+                    cv2.imshow("Detections (none in workspace)", combined)
+                    print("No detections overlap workspace bbox. Press any key to continue.")
+                    cv2.waitKey(0)
+                    cv2.destroyAllWindows()
                 else:
                     objects = objects_masked
                     input_boxes = np.array(input_boxes_masked)
@@ -417,8 +443,11 @@ class SegmentationModelSam3:
                 masks = np.concatenate(masks, axis=0)
 
                 if masks.shape[0] > 1:
-                    print(f"Multiple masks detected in frame {frame_idx}: {masks.shape[0]}")
-                    masks_save = np.logical_or.reduce(masks, axis=0, keepdims=True)
+                    print(f"Multiple masks detected in frame {frame_idx}: {masks.shape[0]}. Keeping only the largest mask.")
+                    # Keep only the largest mask
+                    areas = [m.sum() for m in masks]
+                    best = int(np.argmax(areas))
+                    masks_save = masks[best:best+1]
                 else:
                     masks_save = masks
                 cv2.imwrite(save_dir_mask / f"{frame_idx:06d}.png", masks_save[0] * 255)
