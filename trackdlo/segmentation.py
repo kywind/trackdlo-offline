@@ -262,17 +262,18 @@ class SegmentationModel:
 
                 vis = True
                 if vis:
+                    best_idx = int(np.argmax([m.sum() for m in masks])) if masks.shape[0] > 1 else 0
+                    colors = [sv.Color(0, 255, 0) if i == best_idx else sv.Color(180, 180, 180) for i in range(masks.shape[0])]
+                    labels = [ID_TO_OBJECTS.get(oid, "") + (" [selected]" if i == best_idx else "") for i, oid in enumerate(object_ids)]
                     detections = sv.Detections(
-                        xyxy=sv.mask_to_xyxy(masks),  # (n, 4)
-                        mask=masks, # (n, h, w)
+                        xyxy=sv.mask_to_xyxy(masks),
+                        mask=masks,
                         class_id=np.array(object_ids, dtype=np.int32),
                     )
-                    box_annotator = sv.BoxAnnotator()
-                    annotated_frame = box_annotator.annotate(scene=img.copy(), detections=detections)
-                    label_annotator = sv.LabelAnnotator()
-                    annotated_frame = label_annotator.annotate(annotated_frame, detections=detections, labels=[ID_TO_OBJECTS[i] for i in object_ids])
-                    mask_annotator = sv.MaskAnnotator()
-                    annotated_frame = mask_annotator.annotate(scene=annotated_frame, detections=detections)
+                    annotated_frame = img.copy()
+                    annotated_frame = sv.MaskAnnotator(color=sv.ColorPalette(colors), opacity=0.4).annotate(scene=annotated_frame, detections=detections)
+                    annotated_frame = sv.BoxAnnotator(color=sv.ColorPalette(colors), thickness=2).annotate(scene=annotated_frame, detections=detections)
+                    annotated_frame = sv.LabelAnnotator(color=sv.ColorPalette(colors)).annotate(scene=annotated_frame, detections=detections, labels=labels)
                     cv2.imwrite(save_dir_mask_vis / f"{frame_idx:06d}.jpg", annotated_frame)
 
 
@@ -454,17 +455,18 @@ class SegmentationModelSam3:
 
                 vis = True
                 if vis:
+                    best_idx = int(np.argmax([m.sum() for m in masks])) if masks.shape[0] > 1 else 0
+                    colors = [sv.Color(0, 255, 0) if i == best_idx else sv.Color(180, 180, 180) for i in range(masks.shape[0])]
+                    labels = [ID_TO_OBJECTS.get(oid, text_prompt) + (" [selected]" if i == best_idx else "") for i, oid in enumerate(object_ids)]
                     detections = sv.Detections(
-                        xyxy=sv.mask_to_xyxy(masks),  # (n, 4)
-                        mask=masks, # (n, h, w)
+                        xyxy=sv.mask_to_xyxy(masks),
+                        mask=masks,
                         class_id=np.array(object_ids, dtype=np.int32),
                     )
-                    box_annotator = sv.BoxAnnotator()
-                    annotated_frame = box_annotator.annotate(scene=img.copy(), detections=detections)
-                    label_annotator = sv.LabelAnnotator()
-                    annotated_frame = label_annotator.annotate(annotated_frame, detections=detections, labels=[ID_TO_OBJECTS.get(i, text_prompt) for i in object_ids])
-                    mask_annotator = sv.MaskAnnotator()
-                    annotated_frame = mask_annotator.annotate(scene=annotated_frame, detections=detections)
+                    annotated_frame = img.copy()
+                    annotated_frame = sv.MaskAnnotator(color=sv.ColorPalette(colors), opacity=0.4).annotate(scene=annotated_frame, detections=detections)
+                    annotated_frame = sv.BoxAnnotator(color=sv.ColorPalette(colors), thickness=2).annotate(scene=annotated_frame, detections=detections)
+                    annotated_frame = sv.LabelAnnotator(color=sv.ColorPalette(colors)).annotate(scene=annotated_frame, detections=detections, labels=labels)
                     cv2.imwrite(save_dir_mask_vis / f"{frame_idx:06d}.jpg", annotated_frame)
 
 
