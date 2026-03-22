@@ -374,11 +374,13 @@ class SegmentationModelSam3:
         else:
             print('Single object detected:', objects)
 
-        # Keep only the top detection when multiple remain
+        # Keep only the largest mask when multiple remain
         if masks.shape[0] > 1:
-            masks = masks[0:1]
-            objects = objects[0:1]
-            input_boxes = input_boxes[0:1]
+            areas = masks.sum(axis=(1, 2))  # [N]
+            best = int(areas.argmax())
+            masks = masks[best:best+1]
+            objects = objects[best:best+1]
+            input_boxes = input_boxes[best:best+1]
 
         # Reshape to match old interface: [N_obj, 1, H, W]
         masks = masks[:, None, :, :]
